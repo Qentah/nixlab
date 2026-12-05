@@ -1,0 +1,6 @@
+# Forcer LF pour tous les fichiers texte versionnés (Windows checkout-safe).
+* text=auto eol=lf
+*.sh text eol=lf
+*.nix text eol=lf
+*.yaml text eol=lf
+*.md text eol=lf
