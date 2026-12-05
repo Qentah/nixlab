@@ -29,6 +29,11 @@
       incusModule = "${nixpkgs}/nixos/modules/virtualisation/incus.nix";
       incusAgentModule = "${nixpkgs}/nixos/modules/virtualisation/incus-agent.nix";
 
+      # Modules applicatifs injectés dans les instances (pas via imports dans
+      # les configs conteneur : `pkgs` n'y est pas accessible sans récursion).
+      caddyModule = "${nixpkgs}/nixos/modules/services/web-servers/caddy/default.nix";
+      vaultwardenModule = "${nixpkgs}/nixos/modules/services/security/vaultwarden/default.nix";
+
       # Module list commun aux configurations conteneur.
       containerModules = [
         ./modules/common.nix
@@ -62,6 +67,7 @@
         caddy-01 = lib.nixosSystem {
           inherit system;
           modules = containerModules ++ [
+            caddyModule
             ./containers/caddy/configuration.nix
           ];
         };
@@ -69,6 +75,7 @@
         vault-01 = lib.nixosSystem {
           inherit system;
           modules = containerModules ++ [
+            vaultwardenModule
             ./containers/vaultwarden/configuration.nix
           ];
         };

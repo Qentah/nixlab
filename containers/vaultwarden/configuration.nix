@@ -1,17 +1,14 @@
 # Vaultwarden : serveur de mots de passe compatible Bitwarden.
 # Jamais exposé sur le LAN : uniquement accessible via le proxy Caddy (10.20.10.10).
 # Inscriptions fermées (SIGNUPS_ALLOWED = false) ; les comptes sont créés
-# par l'admin via l'interface d'administration.
-{ config, lib, pkgs, ... }:
+# par l'admin via l interface d administration.
+# Le module Vaultwarden est injecté par le flake (vaultwardenModule).
+{ config, lib, ... }:
 
 let
   cfg = config.nixlab;
 in
 {
-  imports = [
-    "${pkgs.path}/nixos/modules/services/security/vaultwarden/default.nix"
-  ];
-
   nixlab.domain = "vault.lab.localhost";
 
   services.vaultwarden = {
