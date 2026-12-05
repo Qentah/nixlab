@@ -1,17 +1,13 @@
 # Proxy inverse Caddy : écoute sur :80/:443 dans le bridge Incus et relaie
 # vers Vaultwarden. Jamais exposé directement sur le LAN (voir host firewall).
-{ config, lib, pkgs, ... }:
+# Le module Caddy est injecté par le flake (caddyModule) : `pkgs` n'est pas
+# accessible ici sans récursion d'évaluation.
+{ config, lib, ... }:
 
 let
   cfg = config.nixlab;
 in
 {
-  imports = [
-    # Module Caddy du nixpkgs épinglé (flake.nix n'injecte pas specialArgs,
-    # le module est importé explicitement ici).
-    "${pkgs.path}/nixos/modules/services/web-servers/caddy/default.nix"
-  ];
-
   nixlab.domain = "caddy.lab.localhost";
 
   services.caddy = {
