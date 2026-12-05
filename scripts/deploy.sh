@@ -92,16 +92,11 @@ step_instances() {
       return 0
     fi
     log "création de $name depuis $IMAGE_ALIAS…"
+    # L image embarque déjà « /nix-path-registration » à la racine du
+    # conteneur :register-nix-paths.service (activé par le module
+    # container-base) exécute « nix-store --load-db » au premier boot, ce qui
+    # valide la clôture complète. Aucun transfert de NAR n est donc nécessaire.
     incus launch "$IMAGE_ALIAS" "$name"
-    # Premier démarrage : pousser le NAR de référence AVANT le start
-    # (register-nix-paths lit /nix-path-registration au boot).
-    local reg="$REPO_DIR/.store-reg.nar"
-    if [ -f "$reg" ]; then
-      log "pousse /nix-path-registration dans $name avant démarrage…"
-      incus file push "$reg" "$name/nix-path-registration" --create-dirs --mode 0644
-    else
-      log "⚠ $reg absent : l enregistrement du store échouera au premier boot"
-    fi
     incus start "$name"
   }
 
