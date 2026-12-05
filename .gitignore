@@ -3,3 +3,13 @@
 .ssh/*
 !.ssh/README.md
 !.ssh/connections.conf.example
+
+# Liens de build Nix (résultats locaux des constructions de flakes)
+result
+
+# Secrets chiffrés SOPS+age (chiffrés, mais hors du repo : générés côté hôte)
+secrets/*.age
+secrets/*.age.*
+
+# Cache de construction d'images Incus
+.cache/

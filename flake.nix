@@ -1,0 +1,88 @@
+# Flake du lab NixLab : hôte NixOS + Incus, image de base des conteneurs,
+# et configs des instances (caddy-01, vault-01).
+#
+# Builds utiles :
+#   nix build .#nixosConfigurations.nixlab-base.config.system.build.tarball
+#       -> archive tar.xz NixOS à importer dans Incus (scripts/build-image.sh)
+#   nix build .#nixosConfigurations.caddy-01.config.system.build.toplevel
+#       -> clôture système du conteneur caddy (copiée dans l'instance
+#          par `nix copy` via deploy.sh configs)
+{
+  description = "NixLab — homelab NixOS + Incus : proxy Caddy + Vaultwarden";
+
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
+
+  outputs = { self, nixpkgs, ... }:
+    let
+      system = "x86_64-linux";
+      pkgs = nixpkgs.legacyPackages.${system};
+      lib = nixpkgs.lib;
+
+      # Module d'optimisation conteneur LXC/Incus de nixpkgs : boot.isContainer,
+      # service register-nix-paths, system.build.tarball… Injecté dans chaque
+      # configuration conteneur (image de base et instances).
+      lxcContainer = "${nixpkgs}/nixos/modules/virtualisation/lxc-container.nix";
+
+      # Modules Incus de nixpkgs : l'option virtualisation.incus.package est
+      # déclarée dans incus.nix ; incus-agent.nix l'utilise pour l'agent des
+      # instances (permet `incus exec`, IP remontées, arrêt propre).
+      incusModule = "${nixpkgs}/nixos/modules/virtualisation/incus.nix";
+      incusAgentModule = "${nixpkgs}/nixos/modules/virtualisation/incus-agent.nix";
+
+      # Module list commun aux configurations conteneur.
+      containerModules = [
+        ./modules/common.nix
+        ./modules/container-base.nix
+        incusModule
+        incusAgentModule
+        lxcContainer
+      ];
+
+      nixosConfigurations = {
+        # --- Hôte physique NixOS ---
+        homelab-01 = lib.nixosSystem {
+          inherit system;
+          modules = [
+            ./modules/common.nix
+            ./hosts/homelab-01/configuration.nix
+            ./hosts/homelab-01/networking.nix
+            ./hosts/homelab-01/incus.nix
+          ];
+        };
+
+        # --- Image de base des conteneurs (utilisée comme modèle Incus) ---
+        nixlab-base = lib.nixosSystem {
+          inherit system;
+          modules = containerModules ++ [
+            ./containers/base/configuration.nix
+          ];
+        };
+
+        # --- Instances réelles (configs complètes, appliquées via deploy.sh) ---
+        caddy-01 = lib.nixosSystem {
+          inherit system;
+          modules = containerModules ++ [
+            ./containers/caddy/configuration.nix
+          ];
+        };
+
+        vault-01 = lib.nixosSystem {
+          inherit system;
+          modules = containerModules ++ [
+            ./containers/vaultwarden/configuration.nix
+          ];
+        };
+      };
+
+      # Vérifications légères (`nix flake check`) : force l'évaluation complète
+      # de chaque configuration (assertions incluses) sans rien construire.
+      checks = lib.mapAttrs' (name: cfg:
+        lib.nameValuePair "eval-${name}"
+          (pkgs.runCommandNoCC "nixlab-check-${name}" { }
+            "echo ${cfg.config.system.build.toplevel.drvPath} > $out"))
+        nixosConfigurations;
+    in
+    {
+      inherit nixosConfigurations checks;
+    };
+}
