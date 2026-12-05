@@ -37,7 +37,7 @@ wait_instance() { # wait_instance <nom> [timeout_s]
   local name="$1" timeout="${2:-120}" waited=0
   log "attente que $name réponde (max ${timeout}s)…"
   while [ "$waited" -lt "$timeout" ]; do
-    if incus exec "$name" -- /bin/true >/dev/null 2>&1; then
+    if incus exec "$name" -- bash -c true >/dev/null 2>&1; then
       log "$name répond"
       return 0
     fi

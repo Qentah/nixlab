@@ -52,7 +52,7 @@ incus start "$VAULT_INSTANCE"
 
 log "attente du redémarrage…"
 waited=0
-until incus exec "$VAULT_INSTANCE" -- /bin/true >/dev/null 2>&1; do
+until incus exec "$VAULT_INSTANCE" -- bash -c true >/dev/null 2>&1; do
   sleep 3; waited=$((waited+3))
   [ "$waited" -lt 120 ] || die "vault-01 ne répond pas après la restauration"
 done
