@@ -42,7 +42,12 @@ in
 
   # Figer la config réseau : le conteneur doit joindre Caddy/le LAN via eth0.
   networking.useDHCP = false;
-  networking.networks."10-lan" = {
+  networking.useNetworkd = true;
+  # resolved (tiré par systemd-networkd) gère /etc/resolv.conf ; impossible de
+  # binder le resolv.conf de l'hôte en même temps (assertion module resolved).
+  networking.useHostResolvConf = false;
+  systemd.network.enable = true;
+  systemd.network.networks."10-lan" = {
     matchConfig.Name = "eth0";
     networkConfig = {
       Address = [ "${cfg.network.vaultIp}/${toString cfg.network.prefixLength}" ];

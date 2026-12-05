@@ -12,7 +12,7 @@ in
 
   services.caddy = {
     enable = true;
-    # Pas deCapabilityBoundingSet CAP_NET_BIND_SERVICE dans le module : liaison
+    # Pas de CapabilityBoundingSet CAP_NET_BIND_SERVICE dans le module : liaison
     # sur :80 en utilisateur root pour ce lab (à durcir plus tard avec un
     # socket proxy ou sysctl net.ipv4.ip_unprivileged_port_start).
     user = "root";
@@ -25,7 +25,12 @@ in
   };
 
   networking.useDHCP = false;
-  networking.networks."10-lan" = {
+  networking.useNetworkd = true;
+  # resolved (tiré par systemd-networkd) gère /etc/resolv.conf ; impossible de
+  # binder le resolv.conf de l'hôte en même temps (assertion module resolved).
+  networking.useHostResolvConf = false;
+  systemd.network.enable = true;
+  systemd.network.networks."10-lan" = {
     matchConfig.Name = "eth0";
     networkConfig = {
       Address = [ "${cfg.network.caddyIp}/${toString cfg.network.prefixLength}" ];
