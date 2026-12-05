@@ -62,13 +62,28 @@
   ];
 
   # Le pare-feu n'accepte SSH/HTTP/HTTPS que depuis le LAN ; le bridge Incus
-  # est déclaré de confiance pour que les conteneurs joignent l'hôte et Internet
-  # (NAT géré par Incus, pas par le pare-feu hôte).
+  # est déclaré de confiance pour que les conteneurs joignent l'hôte et Internet.
   networking.nftables.enable = true;
   networking.firewall = {
     enable = true;
     allowedTCPPorts = [ 22 80 443 ];
     trustedInterfaces = [ "incusbr0" ];
+  };
+
+  # Sortie Internet des conteneurs : masquerade natif géré par Incus
+  # (ipv4.nat=true sur incusbr0, préseed de hosts/homelab-01/incus.nix).
+  # Entrée depuis le LAN : seul le port 80 de Caddy est publié via DNAT
+  # (Vaultwarden n'est volontairement pas exposé — vérification négative).
+  networking.nat = {
+    enable = true;
+    externalInterface = "ens18";
+    forwardPorts = [
+      {
+        sourcePort = 80;
+        destination = "${config.nixlab.network.caddyIp}:80";
+        proto = "tcp";
+      }
+    ];
   };
 
   system.stateVersion = "26.11";
