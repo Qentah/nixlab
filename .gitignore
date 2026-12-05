@@ -1,0 +1,5 @@
+# Identifiants et paramètres de connexion SSH locaux (ne jamais committer)
+# Voir README.md, section « Accès SSH rapide ».
+.ssh/*
+!.ssh/README.md
+!.ssh/connections.conf.example
