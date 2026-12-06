@@ -78,6 +78,10 @@ then `lib.sh`.
 - Container configs import only pkgs-free modules; pkgs-dependent ones are
   flake-injected. Add new container modules to `containerModules` in
   `flake.nix`.
+- Containers: `system.installer.channel.disableSandbox = true` (in
+  `container-base.nix`) — LXC/Incus provides no kernel namespaces for the
+  Nix sandbox; this only affects the bundled-channel init
+  (`nix-channel-init`).
 - Every network/instance/image value goes through `nixlab.*` in
   `modules/common.nix`, not individual configs or scripts. Shell scripts get
   the values from `scripts/facts.nix` (evaluated by `lab.env`, single
