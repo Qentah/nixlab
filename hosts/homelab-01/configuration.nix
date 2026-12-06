@@ -2,6 +2,9 @@
 # Déploiement : scripts/deploy.sh host (depuis /home/admin/nixlab sur l'hôte).
 { config, lib, pkgs, modulesPath, ... }:
 
+let
+  cfg = config.nixlab;
+in
 {
   imports = [
     ./hardware-configuration.nix
@@ -35,7 +38,7 @@
   console.keyMap = "fr";
   services.xserver.xkb.layout = "fr";
 
-  users.users.admin = {
+  users.users.${cfg.adminUser} = {
     isNormalUser = true;
     description = "Administrateur du lab";
     extraGroups = [ "networkmanager" "wheel" "incus-admin" ];
@@ -63,13 +66,13 @@
 
   # Le pare-feu n'accepte SSH/HTTP/HTTPS que depuis le LAN ; le bridge Incus
   # est déclaré de confiance pour que les conteneurs joignent l'hôte et Internet.
-  # Le port 8443 est ouvert pour l'interface web Incus (daemon HTTPS) qui est
-  # activée par défaut (hosts/homelab-01/incus.nix : ui.enable = true).
+  # Le port UI Incus (nixlab.incusUiPort) est ouvert pour l'interface web du
+  # démon (hosts/homelab-01/incus.nix : ui.enable = true).
   networking.nftables.enable = true;
   networking.firewall = {
     enable = true;
-    allowedTCPPorts = [ 22 80 443 8443 ];
-    trustedInterfaces = [ "incusbr0" ];
+    allowedTCPPorts = [ 22 80 443 cfg.incusUiPort ];
+    trustedInterfaces = [ cfg.network.bridge ];
     # Désactive le filtrage de chemin inverse strict pour permettre le trafic
     # provenant de sous-réseaux routés (ex. Tailscale subnet router) dont la
     # source (100.x.x.x) n'est pas directement joignable via ens18.

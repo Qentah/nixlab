@@ -1,0 +1,108 @@
+# NixLab
+
+NixOS homelab: headless host running Incus system containers; Caddy on the
+host reverse-proxies to Vaultwarden in `vault-01`. Flakes are source of truth;
+scripts only wire steps.
+
+## Validate
+
+No test suite. Validation = `nix flake check` + building each toplevel. Nix
+is unavailable on this Windows dev machine, so run on the host or in CI.
+
+```bash
+nix flake check
+nix build .#nixosConfigurations.homelab-01.config.system.build.toplevel
+nix build .#nixosConfigurations.nixlab-base.config.system.build.tarball
+nix build .#nixosConfigurations.vault-01.config.system.build.toplevel
+nix eval --raw --impure --file scripts/facts.nix  # dérive shell des constantes
+bash -n scripts/*.sh                              # syntaxe des scripts (développeur)
+```
+
+Done when: `nix flake check` passes and the relevant toplevel builds.
+
+## Operate
+
+Scripts run on the host after `git pull`; each step is idempotent.
+
+```bash
+./scripts/bootstrap-host.sh   # one-time: nix features, SSH/age keys
+./scripts/build-image.sh      # build + import nixlab-nixos image
+./scripts/deploy.sh host      # nixos-rebuild switch homelab-01
+./scripts/deploy.sh instances # create vault-01 + persistent volume
+./scripts/deploy.sh configs   # push vault-01 toplevel into instance
+./scripts/deploy.sh secrets   # generate/distribute vaultwarden.env
+./scripts/deploy.sh verify    # end-to-end checks (positive + negative)
+./scripts/deploy.sh all       # host + image + instances + secrets + configs + verify
+./scripts/backup.sh           # encrypted Vaultwarden volume backup
+./scripts/restore.sh <archive.tar.age>
+```
+
+`deploy.sh` takes one step. `lab.env` sources the shared vars (network,
+instance names, ports, public URL) from the flake via `scripts/facts.nix` —
+single source: `modules/common.nix` (`nixlab.*`); sourced by every script,
+overridable via env. Shared helpers (log/die/require_cmd/wait_instance/
+volume_path/age_pub) live in `scripts/lib.sh`; scripts source `lab.env`
+then `lib.sh`.
+
+## Architecture
+
+- `flake.nix`: three configs — `homelab-01` (host: Caddy, Incus, firewall,
+  SSH), `nixlab-base` (container template image), `vault-01` (Vaultwarden,
+  applied via `nix copy` + `switch-to-configuration`).
+- `modules/common.nix`: `nixlab.*` option namespace centralizing names, IPs,
+  ports, public URL (`publicUrl`), Incus UI port (`incusUiPort`),
+  image/volume names. Both host and container configs read from it; never
+  duplicate these values (see `GLOSSARY.md`, « Constantes du lab »).
+- `modules/container-base.nix`: shared container socle (admin user + SSH key,
+  passwordless sudo, Nix flakes, Incus agent, base packages). Flake-injected
+  into every container config (not imported by container files — `pkgs` is
+  out of scope there).
+- Flake also injects `lxc-container.nix`, `incus.nix`, `incus-agent.nix`
+  (containers) and `vaultwardenModule` (vault-01).
+- Networking: LAN via NetworkManager (`ens18`, DHCP); Incus bridge
+  `incusbr0` = `10.20.10.1/24` with NAT, preseeded in
+  `hosts/homelab-01/incus.nix`. `vault-01` static IP `10.20.10.20` in
+  `containers/vaultwarden/configuration.nix`.
+- Caddy on host reverse-proxies `:443` → `vault-01:8222` (self-signed
+  `tls internal`). Port 8222 stays internal to the instance.
+- Persistent data: Incus volume `nixlab-vaultwarden` mounted at
+  `/var/lib/vaultwarden` in `vault-01`.
+- Secrets: SOPS + age; public key in `.sops.yaml`. `deploy.sh secrets`
+  writes `/etc/nixlab/vaultwarden.env` (mode 0600) inside the instance.
+  `secrets/*.age` is gitignored.
+
+## Conventions
+
+- nixpkgs pinned to `nixos-26.11` in `flake.nix`; `system.stateVersion`
+  `26.11` everywhere.
+- Container configs import only pkgs-free modules; pkgs-dependent ones are
+  flake-injected. Add new container modules to `containerModules` in
+  `flake.nix`.
+- Every network/instance/image value goes through `nixlab.*` in
+  `modules/common.nix`, not individual configs or scripts. Shell scripts get
+  the values from `scripts/facts.nix` (evaluated by `lab.env`, single
+  `nix eval`); host Nix files read them via `cfg.*`.
+- Host composition mirrors containers: the flake passes only `common.nix` +
+  `hosts/homelab-01/configuration.nix`; that file imports
+  `hardware-configuration.nix`, `networking.nix` and `incus.nix` (one module
+  list).
+- Scripts source `lab.env` via `BASH_SOURCE`-relative path so they run from
+  any cwd; keep new scripts consistent.
+- Gitignored: `.ssh/*` (except README and example), `secrets/*.age`,
+  `.cache/`, `result/`.
+- Deploy over SSH: connect, `git pull`, run scripts. Default `admin`/`admin`,
+  port 22 (bootstrap values; key auth recommended).
+- Comments and docs in French; keep for new files.
+- `hardware-configuration.nix` is generated; edit the source config, not
+  this file.
+- Incus image import needs `rootfs/` as an extracted directory, not a file;
+  see `build-image.sh` comments.
+
+## Pointers
+
+- SSH connection params: `.ssh/connections.conf.example` (copy to
+  `.ssh/connections.conf`, gitignored).
+- Image import details: comments in `scripts/build-image.sh`.
+- Lab vocabulary (constantes du lab, point d'entrée public) : `GLOSSARY.md`.
+- Human-facing mission/architecture: `README.md`.
+

@@ -11,25 +11,25 @@ set -euo pipefail
 
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lab.env"
 
-log() { printf '[backup] %s\n' "$*"; }
-die() { printf '[backup] ERREUR : %s\n' "$*" >&2; exit 1; }
+LOG_PREFIX="backup"
+# Helpers partagés (log, die, require_cmd, volume_path, age_pub…) : lib.sh.
+. "${_SCRIPTS_DIR}/lib.sh"
 
-for c in incus tar age find; do
-  command -v "$c" >/dev/null 2>&1 || die "commande « $c » introuvable"
-done
+require_cmd incus
+require_cmd tar
+require_cmd age
+require_cmd find
 
 mkdir -p "$BACKUP_DIR"
 
 # Clé publique age (pour chiffrer vers nous-mêmes).
 [ -f "$AGE_KEYFILE" ] || die "clé age absente : $AGE_KEYFILE"
-AGE_PUB="$(sed -n 's/^# public key: //p' "$AGE_KEYFILE" | head -1)"
+AGE_PUB="$(age_pub)"
 [ -n "$AGE_PUB" ] || die "clé publique age illisible dans $AGE_KEYFILE"
 
 # Localisation du volume (driver « dir ») : chemin réel sur l'hôte.
 log "localise le volume $VOLUME_NAME…"
-VOL_PARENT="$(sudo find /var/lib/incus/storage-pools -maxdepth 4 -type d -name "$VOLUME_NAME" 2>/dev/null | head -1)"
-[ -n "$VOL_PARENT" ] || die "volume $VOLUME_NAME introuvable dans les storage-pools"
-VOLPATH="$(dirname "$VOL_PARENT")"
+volume_path
 log "volume : $VOL_PARENT"
 
 log "arrêt de $VAULT_INSTANCE…"

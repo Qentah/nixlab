@@ -1,8 +1,13 @@
 # Service Incus de l'hôte : démon, utilisateur admin, et preseed idempotent
-# qui crée le bridge « incusbr0 » (10.20.10.1/24, NAT), le pool de stockage
-# « default » et le profil par défaut (nic sur incusbr0 + disque 35 GiB).
+# qui crée le bridge (NAT), le pool de stockage et le profil par défaut
+# (nic sur le bridge + disque racine). Les valeurs (nom du bridge, adresse du
+# bridge, pool, port UI) viennent de nixlab.* (modules/common.nix) — ne pas
+# les recopier ici.
 { config, lib, pkgs, modulesPath, ... }:
 
+let
+  cfg = config.nixlab;
+in
 {
   imports = [
     "${modulesPath}/virtualisation/incus.nix"
@@ -10,29 +15,24 @@
 
   virtualisation.incus = {
     enable = true;
-    # Serve the Incus web UI on the daemon's HTTPS listener and bind it on a
-    # TCP port so it is reachable over the network at https://10.64.1.191:8443
-    # (the daemon otherwise listens only on its local UNIX socket). The port is
-    # opened in the host firewall in configuration.nix. NOTE: this also exposes
-    # the Incus REST API on those interfaces -- keep it off untrusted networks.
+    # Interface web Incus sur le listener HTTPS du démon, bindée sur un port
+    # TCP (nixlab.incusUiPort) pour être joignable depuis le LAN : le démon
+    # n'écoute sinon que son socket UNIX local. Le port est ouvert dans le
+    # pare-feu hôte (configuration.nix). NOTE : cela expose aussi l'API REST
+    # Incus sur ces interfaces — à garder hors des réseaux non fiables.
     ui.enable = true;
 
     preseed = {
-      # Expose the Incus daemon (and web UI) on a TCP port so it is reachable
-      # from the LAN at https://10.64.1.191:8443 (the daemon otherwise listens
-      # only on its local UNIX socket). The port is opened in the host firewall
-      # in configuration.nix. NOTE: this also exposes the Incus REST API on those
-      # interfaces -- keep it off untrusted networks.
       config = {
-        "core.https_address" = "0.0.0.0:8443";
+        "core.https_address" = "0.0.0.0:${toString cfg.incusUiPort}";
       };
 
       networks = [
         {
-          name = "incusbr0";
+          name = cfg.network.bridge;
           type = "bridge";
           config = {
-            "ipv4.address" = "10.20.10.1/24";
+            "ipv4.address" = "${cfg.network.gateway}/${toString cfg.network.prefixLength}";
             "ipv4.nat" = "true";
           };
         }
@@ -40,26 +40,28 @@
 
       storage_pools = [
         {
-          name = "default";
+          name = cfg.image.pool;
           driver = "dir";
           config = {
-            source = "/var/lib/incus/storage-pools/default";
+            source = "/var/lib/incus/storage-pools/${cfg.image.pool}";
           };
         }
       ];
 
       profiles = [
         {
+          # « default » : nom sémantique du profil par défaut Incus, distinct
+          # du nom du pool de stockage (cfg.image.pool).
           name = "default";
           devices = {
             eth0 = {
               name = "eth0";
-              network = "incusbr0";
+              network = cfg.network.bridge;
               type = "nic";
             };
             root = {
               path = "/";
-              pool = "default";
+              pool = cfg.image.pool;
               size = "35GiB";
               type = "disk";
             };

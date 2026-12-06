@@ -22,7 +22,13 @@ set -euo pipefail
 
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lab.env"
 
-log() { printf '[build-image] %s\n' "$*"; }
+LOG_PREFIX="build-image"
+# Helpers partagés (log, die, require_cmd…) : scripts/lib.sh.
+. "${_SCRIPTS_DIR}/lib.sh"
+
+require_cmd nix
+require_cmd incus
+require_cmd tar
 
 cd "$REPO_DIR"
 
@@ -32,7 +38,7 @@ nix build --print-build-logs ".#nixosConfigurations.nixlab-base.config.system.bu
 TARBALL_DIR="$(readlink -f result)"
 # L'archive se trouve dans le sous-dossier « tarball/ » du résultat.
 TARBALL="$(find "$TARBALL_DIR" -name '*.tar.xz' | head -1)"
-[ -n "$TARBALL" ] || { echo "aucune archive tar.xz trouvée dans $TARBALL_DIR" >&2; exit 1; }
+[ -n "$TARBALL" ] || die "aucune archive tar.xz trouvée dans $TARBALL_DIR"
 log "archive construite : $TARBALL"
 
 # L archive embarque le fichier d enregistrement des chemins du store.
@@ -41,7 +47,7 @@ log "archive construite : $TARBALL"
 mkdir -p "$REPO_DIR/.cache"
 tar tf "$TARBALL" > "$REPO_DIR/.cache/tarlist.txt"
 grep -qx "nix-path-registration" "$REPO_DIR/.cache/tarlist.txt" \
-  || { echo "l archive ne contient pas nix-path-registration" >&2; exit 1; }
+  || die "l archive ne contient pas nix-path-registration"
 rm -f "$REPO_DIR/.cache/tarlist.txt"
 
 # --- Montage du répertoire « décomposé » attendu par Incus ---

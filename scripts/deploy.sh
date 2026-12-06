@@ -7,7 +7,7 @@
 #   instances   : crée le volume/instance vault-01 depuis l image
 #   secrets     : génère/distribue les secrets chiffrés (vaultwarden.env)
 #   configs     : déploie le toplevel vault-01 dans l instance
-#   check       : redémarre l instance et vérifie le bout en bout
+#   verify      : vérifie le bout en bout (positif + négatif)
 #   all         : host + image + instances + secrets + configs + verify
 #
 # Chaque étape est idempotente et peut être rejouée indépendamment.
@@ -15,37 +15,11 @@ set -euo pipefail
 
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lab.env"
 
-log() { printf '[deploy:%s] %s\n' "${STEP:-?}" "$*"; }
-die() { printf '[deploy] ERREUR : %s\n' "$*" >&2; exit 1; }
-
-require_cmd() {
-  command -v "$1" >/dev/null 2>&1 || die "commande « $1 » introuvable (installer via nix/environment)"
-}
-
-incus_instance_ip() { # incus_instance_ip <nom>  -> première IP, sinon vide
-  # Recherche récursive des adresses IPv4 globales dans le JSON d'incus,
-  # peu importe la version (state.network variable selon les versions).
-  incus list "$1" --format json 2>/dev/null \
-    | jq -r '
-        [ .. | objects | .addresses? // empty | .[]?
-          | select(.family? == "inet" and (.scope? // "global") == "global")
-          | .address ]
-        | .[0] // empty' 2>/dev/null || true
-}
-
-wait_instance() { # wait_instance <nom> [timeout_s]
-  local name="$1" timeout="${2:-120}" waited=0
-  log "attente que $name réponde (max ${timeout}s)…"
-  while [ "$waited" -lt "$timeout" ]; do
-    if incus exec "$name" -- bash -c true >/dev/null 2>&1; then
-      log "$name répond"
-      return 0
-    fi
-    sleep 3
-    waited=$((waited + 3))
-  done
-  die "$name ne répond pas après ${timeout}s — voir « incus info $name » et « incus console $name »"
-}
+STEP="${1:-help}"
+LOG_PREFIX="deploy:${STEP}"
+# Helpers partagés (log, die, require_cmd, instance_ready, wait_instance,
+# incus_instance_ip…) : scripts/lib.sh.
+. "${_SCRIPTS_DIR}/lib.sh"
 
 # ============================================================================
 step_host() {
@@ -141,8 +115,6 @@ step_configs() {
     nix copy --to "ssh://root@$ip?identity-file=$HOME/.ssh/id_ed25519" "$toplevel"
 
     log "bascule de $inst vers la nouvelle configuration…"
-    local nix_bin
-    nix_bin="$(nix build --print-build-logs --no-link --print-out-paths nixpkgs#nix || true)"
     # NIXOS_NO_CHECK évite les contrôles de version inutiles en conteneur.
     incus exec "$inst" -- env \
       PATH="$(dirname "$(command -v nix)"):$PATH" \
@@ -226,10 +198,13 @@ step_verify() {
 
   # Caddy sur l'hôte expose Vaultwarden en HTTPS sur le port 443
   # (certificat auto-signé → -k pour ignorer la vérification).
-  log "curl https://$HOST_LAN_IP/ via Caddy hôte (attendu : 200)…"
-  curl -kfsS --max-time 10 "https://$HOST_LAN_IP/" >/dev/null \
-    && log "Caddy OK ($HOST_LAN_IP)" \
-    || die "Caddy inaccessible sur $HOST_LAN_IP"
+  # PUBLIC_URL : point d'entrée public annoncé (nixlab.publicUrl, dérivé du
+  # flake par lab.env) — la vérification suit la valeur centrale, pas une IP
+  # recopiée.
+  log "curl $PUBLIC_URL/ via Caddy hôte (attendu : 200)…"
+  curl -kfsS --max-time 10 "$PUBLIC_URL/" >/dev/null \
+    && log "Caddy OK ($PUBLIC_URL)" \
+    || die "Caddy inaccessible sur $PUBLIC_URL"
 
   # Le port 80 redirige désormais vers HTTPS (301).
   log "vérif redirection HTTP→HTTPS sur $HOST_LAN_IP:80…"
@@ -249,17 +224,20 @@ step_verify() {
 }
 
 # ============================================================================
+# Ordre documenté (en-tête de ce fichier, AGENTS.md) : les secrets sont
+# poussés AVANT le premier switch — le service Vaultwarden exige
+# /etc/nixlab/vaultwarden.env (EnvironmentFile sans « - » : absence = échec
+# au démarrage).
 step_all() {
   step_host
   step_image
   step_instances
-  step_configs
   step_secrets
+  step_configs
   step_verify
 }
 
 # --- Dispatch ---
-STEP="${1:-help}"
 case "$STEP" in
   host)      step_host ;;
   image)     step_image ;;

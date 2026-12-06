@@ -4,7 +4,5 @@
 { ... }:
 
 {
-  nixlab.domain = "base.lab.localhost";
-
   networking.useDHCP = true;
 }

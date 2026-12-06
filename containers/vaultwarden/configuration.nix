@@ -1,5 +1,7 @@
 # Vaultwarden : serveur de mots de passe compatible Bitwarden.
-# Jamais exposé sur le LAN : uniquement accessible via le proxy Caddy (10.20.10.10).
+# Jamais exposé sur le LAN : uniquement accessible via le proxy Caddy de
+# l'hôte, qui relaie depuis le bridge Incus vers 8222 (voir configuration.nix
+# de l'hôte et nixlab.publicUrl).
 # Inscriptions fermées (SIGNUPS_ALLOWED = false) ; les comptes sont créés
 # par l'admin via l interface d administration.
 # Le module Vaultwarden est injecté par le flake (vaultwardenModule).
@@ -9,8 +11,6 @@ let
   cfg = config.nixlab;
 in
 {
-  nixlab.domain = "vault.lab.localhost";
-
   services.vaultwarden = {
     enable = true;
 
@@ -18,8 +18,9 @@ in
     config = {
       ROCKET_ADDRESS = "0.0.0.0";
       ROCKET_PORT = cfg.vaultwardenPort;
-      # URL publique annoncée aux clients (derrière le proxy Caddy, HTTPS).
-      DOMAIN = "https://${cfg.network.hostLanIp}";
+      # URL publique annoncée aux clients (derrière le proxy Caddy de l'hôte).
+      # Valeur centrale : nixlab.publicUrl (défaut dérivé via lib.mkDefault).
+      DOMAIN = cfg.publicUrl;
       SIGNUPS_ALLOWED = false;
       # Pas de SMTP dans le lab : invitations par l'UI admin uniquement.
       SMTP_HOST = null;
@@ -42,7 +43,8 @@ in
 
   # Firewall : autoriser SSH (22) et Vaultwarden (8222) depuis le pont Incus.
   # Le port 8222 n'est pas exposé sur le LAN externe (pas de DNAT hôte),
-  # mais doit être joignable par Caddy (10.20.10.10) et l'hôte pour les tests.
+  # mais doit être joignable par Caddy (qui tourne sur l'hôte, Via le bridge
+  # Incus — nixlab.network.vaultIp) et par l'hôte pour les tests.
   networking.firewall.allowedTCPPorts = [ 22 cfg.vaultwardenPort ];
   networking.useDHCP = false;
   networking.useNetworkd = true;

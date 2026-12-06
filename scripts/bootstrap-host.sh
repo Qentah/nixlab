@@ -7,7 +7,9 @@ set -euo pipefail
 
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lab.env"
 
-log() { printf '[bootstrap] %s\n' "$*"; }
+LOG_PREFIX="bootstrap"
+# Helpers partagés (log, die, age_pub…) : scripts/lib.sh.
+. "${_SCRIPTS_DIR}/lib.sh"
 
 # --- 1. Fonctionnalités Nix (fichier utilisateur, sans toucher au système) ---
 mkdir -p "$HOME/.config/nix"
@@ -31,12 +33,12 @@ mkdir -p "$(dirname "$AGE_KEYFILE")"
 if [ ! -f "$AGE_KEYFILE" ]; then
   log "génération d une clé age (via nix shell)…"
   nix shell "nixpkgs#age" -c age-keygen -o "$AGE_KEYFILE"
-  PUB=$(sed -n 's/^# public key: //p' "$AGE_KEYFILE" | head -1)
+  PUB="$(age_pub)"
   log "clé age publique : $PUB"
-  log "⚠ si cette clé diffère de celle de secrets/.sops.yaml, mettez la à jour"
+  log "⚠ si cette clé diffère de celle de .sops.yaml (racine du repo), mettez la à jour"
 else
   log "clé age déjà présente ($AGE_KEYFILE)"
-  PUB=$(sed -n 's/^# public key: //p' "$AGE_KEYFILE" | head -1)
+  PUB="$(age_pub)"
   EXPECTED="age1h4q8w3syxfmawz78s7rrft659zzqfx5awtren8a0290vrjqzfypqqqpgt5"
   if [ "$PUB" != "$EXPECTED" ]; then
     log "⚠ clé age locale ($PUB) ≠ clé attendue par .sops.yaml ($EXPECTED)"
