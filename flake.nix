@@ -1,14 +1,14 @@
 # Flake du lab NixLab : hôte NixOS + Incus, image de base des conteneurs,
-# et configs des instances (caddy-01, vault-01).
+# et config de l'instance vault-01.
 #
 # Builds utiles :
 #   nix build .#nixosConfigurations.nixlab-base.config.system.build.tarball
 #       -> archive tar.xz NixOS à importer dans Incus (scripts/build-image.sh)
-#   nix build .#nixosConfigurations.caddy-01.config.system.build.toplevel
-#       -> clôture système du conteneur caddy (copiée dans l'instance
+#   nix build .#nixosConfigurations.vault-01.config.system.build.toplevel
+#       -> clôture système du conteneur vault-01 (copiée dans l'instance
 #          par `nix copy` via deploy.sh configs)
 {
-  description = "NixLab — homelab NixOS + Incus : proxy Caddy + Vaultwarden";
+  description = "NixLab — homelab NixOS + Incus : Caddy (hôte) + Vaultwarden";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
 
@@ -31,7 +31,6 @@
 
       # Modules applicatifs injectés dans les instances (pas via imports dans
       # les configs conteneur : `pkgs` n'y est pas accessible sans récursion).
-      caddyModule = "${nixpkgs}/nixos/modules/services/web-servers/caddy/default.nix";
       vaultwardenModule = "${nixpkgs}/nixos/modules/services/security/vaultwarden/default.nix";
 
       # Module list commun aux configurations conteneur.
@@ -64,14 +63,6 @@
         };
 
         # --- Instances réelles (configs complètes, appliquées via deploy.sh) ---
-        caddy-01 = lib.nixosSystem {
-          inherit system;
-          modules = containerModules ++ [
-            caddyModule
-            ./containers/caddy/configuration.nix
-          ];
-        };
-
         vault-01 = lib.nixosSystem {
           inherit system;
           modules = containerModules ++ [

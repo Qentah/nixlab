@@ -77,7 +77,7 @@
   };
 
   # Caddy reverse proxy sur l'hôte : route le trafic HTTP (port 80) vers
-  # Vaultwarden dans vault-01. Remplace le conteneur caddy-01 + proxy Incus.
+  # Vaultwarden dans vault-01.
   services.caddy = {
     enable = true;
     # Pas de CapabilityBoundingSet CAP_NET_BIND_SERVICE dans le module : liaison

@@ -41,11 +41,6 @@ in
         default = "10.20.10.1";
         description = "Passerelle IPv4 (hôte sur le pont) utilisée en config statique des conteneurs.";
       };
-      caddyIp = lib.mkOption {
-        type = lib.types.str;
-        default = "10.20.10.10";
-        description = "Adresse IPv4 fixe de l'instance caddy-01.";
-      };
       vaultIp = lib.mkOption {
         type = lib.types.str;
         default = "10.20.10.20";
@@ -64,11 +59,6 @@ in
     };
 
     instances = {
-      caddy = lib.mkOption {
-        type = lib.types.str;
-        default = "caddy-01";
-        description = "Nom de l'instance Incus du reverse proxy Caddy.";
-      };
       vault = lib.mkOption {
         type = lib.types.str;
         default = "vault-01";
@@ -114,10 +104,6 @@ in
       {
         assertion = lib.hasInfix "." cfg.network.subnet;
         message = "nixlab.network.subnet doit être un CIDR valide (ex. 10.20.10.0/24).";
-      }
-      {
-        assertion = builtins.substring 0 1 cfg.network.caddyIp != "0";
-        message = "nixlab.network.caddyIp semble invalide.";
       }
     ];
   };
