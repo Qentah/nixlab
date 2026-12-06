@@ -39,6 +39,14 @@ in
     trusted-users = [ "root" cfg.adminUser ];
   };
 
+  # En conteneur LXC/Incus, les namespaces noyau (user/mount) exigés par le
+  # sandbox Nix sont indisponibles : le service nix-channel-init (canal
+  # embarqué, via lxc-container.nix) échouait sur « this system does not
+  # support the kernel namespaces ». L'option nixpkgs 26.11 désactive le
+  # sandbox pour cette seule initialisation. Le reste du lab ne compile
+  # jamais dans les conteneurs (clôture poussée par l'hôte via `nix copy`).
+  system.installer.channel.disableSandbox = true;
+
   # Outils utiles pour l'exploitation des instances.
   environment.systemPackages = with pkgs; [
     git

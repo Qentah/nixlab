@@ -112,7 +112,11 @@ step_configs() {
     if ! ssh-keygen -F "$ip" >/dev/null 2>&1; then
       ssh-keyscan -H "$ip" >> "$HOME/.ssh/known_hosts" 2>/dev/null || true
     fi
-    nix copy --to "ssh://root@$ip?identity-file=$HOME/.ssh/id_ed25519" "$toplevel"
+    # Pas de « ?identity-file=… » dans l URI : ce n est pas un réglage nix
+    # (warning « unknown setting »). ssh prend la clé par défaut
+    # ~/.ssh/id_ed25519 (générée par bootstrap-host.sh, autorisée pour root
+    # par container-base).
+    nix copy --to "ssh://root@$ip" "$toplevel"
 
     log "bascule de $inst vers la nouvelle configuration…"
     # NIXOS_NO_CHECK évite les contrôles de version inutiles en conteneur.
