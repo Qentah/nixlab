@@ -54,11 +54,14 @@ then `lib.sh`.
   image/volume names. Both host and container configs read from it; never
   duplicate these values (see `GLOSSARY.md`, « Constantes du lab »).
 - `modules/container-base.nix`: shared container socle (admin user + SSH key,
-  passwordless sudo, Nix flakes, Incus agent, base packages). Flake-injected
+  passwordless sudo, Nix flakes, base packages). Flake-injected
   into every container config (not imported by container files — `pkgs` is
   out of scope there).
-- Flake also injects `lxc-container.nix`, `incus.nix`, `incus-agent.nix`
-  (containers) and `vaultwardenModule` (vault-01).
+- Flake also injects `lxc-container.nix` (containers) and
+  `vaultwardenModule` (vault-01). No Incus guest-agent module in containers:
+  the nixpkgs agent loader expects 9p/cdrom drives (VM only) → structural
+  failure in LXC containers (`degraded`); incusd covers `exec`, IPs and
+  clean shutdown from the host.
 - Networking: LAN via NetworkManager (`ens18`, DHCP); Incus bridge
   `incusbr0` = `10.20.10.1/24` with NAT, preseeded in
   `hosts/homelab-01/incus.nix`. `vault-01` static IP `10.20.10.20` in

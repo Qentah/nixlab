@@ -1,6 +1,6 @@
 # Socle commun des conteneurs Incus NixLab : utilisateur admin par clé SSH,
-# sudo sans mot de passe (lab), Nix avec flakes, agent Incus, paquets de base.
-# Les adresses IP statiques sont fixées par les configs spécifiques (containers/*/).
+# sudo sans mot de passe (lab), Nix avec flakes, paquets de base.
+# Les adresses IP statiques sont fixées par les configs spécifiques (containers/*).
 { config, lib, pkgs, ... }:
 
 let
@@ -13,9 +13,14 @@ in
   # Le service register-nix-paths (injecté par lxc-container.nix) charge le
   # NAR poussé sur /nix-path-registration au premier démarrage de l'instance.
 
-  # Agent Incus : permet `incus exec`, la remontée d'IP dans `incus list`
-  # et l'arrêt propre depuis l'hôte.
-  virtualisation.incus.agent.enable = true;
+  # Pas d'agent Incus invité dans les conteneurs : le module nixpkgs
+  # incus-agent.nix pose un service dont le loader (incus-agent-setup)
+  # attend un partage 9p ou un cdrom — des disques réservés aux VM. En
+  # conteneur LXC ils n'existent pas → « Couldn't mount 9p or cdrom » à
+  # chaque boot → start-limit-hit → instance en « degraded ». C'est aussi
+  # inutile : incusd (côté hôte) couvre tout pour les conteneurs —
+  # `incus exec`, `incus file push`, IP remontée dans `incus list`, arrêt
+  # et redémarrage propres (vérifié empiriquement agent à l'arrêt).
 
   # --- Utilisateur administrateur (SSH clé uniquement, sudo NOPASSWD) ---
   users.users.${cfg.adminUser} = {

@@ -23,24 +23,19 @@
       # configuration conteneur (image de base et instances).
       lxcContainer = "${nixpkgs}/nixos/modules/virtualisation/lxc-container.nix";
 
-      # Modules Incus de nixpkgs : l'option virtualisation.incus.package est
-      # déclarée dans incus.nix ; incus-agent.nix l'utilise pour l'agent des
-      # instances (permet `incus exec`, IP remontées, arrêt propre).
-      incusModule = "${nixpkgs}/nixos/modules/virtualisation/incus.nix";
-      incusAgentModule = "${nixpkgs}/nixos/modules/virtualisation/incus-agent.nix";
-
       # Modules applicatifs injectés dans les instances (pas via imports dans
       # les configs conteneur : `pkgs` n'y est pas accessible sans récursion).
       vaultwardenModule = "${nixpkgs}/nixos/modules/services/security/vaultwarden/default.nix";
 
-      # Module list commun aux configurations conteneur.
+      # Module list commun aux configurations conteneur. Pas de module Incus
+      # côté conteneur : incusd (hôte) pilote les conteneurs sans agent
+      # invité — l'agent nixpkgs exige des disques 9p/cdrom réservés aux VM
+      # (échec structurel en conteneur LXC ; voir modules/container-base.nix).
       containerModules = [
         ./modules/common.nix
         ./modules/container-base.nix
-        incusModule
-        incusAgentModule
         lxcContainer
-      ];
+      ]
 
       nixosConfigurations = {
         # --- Hôte physique NixOS ---
