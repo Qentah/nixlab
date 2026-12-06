@@ -76,20 +76,26 @@
     checkReversePath = false;
   };
 
+  # Caddy reverse proxy sur l'hôte : route le trafic HTTP (port 80) vers
+  # Vaultwarden dans vault-01. Remplace le conteneur caddy-01 + proxy Incus.
+  services.caddy = {
+    enable = true;
+    # Pas de CapabilityBoundingSet CAP_NET_BIND_SERVICE dans le module : liaison
+    # sur :80 en utilisateur root pour ce lab (à durcir plus tard).
+    user = "root";
+    extraConfig = ''
+      :80 {
+        reverse_proxy ${config.nixlab.network.vaultIp}:${toString config.nixlab.vaultwardenPort}
+      }
+    '';
+  };
+
   # Sortie Internet des conteneurs : masquerade natif géré par Incus
   # (ipv4.nat=true sur incusbr0, préseed de hosts/homelab-01/incus.nix).
-  # Entrée depuis le LAN : seul le port 80 de Caddy est publié via DNAT
-  # (Vaultwarden n'est volontairement pas exposé — vérification négative).
+  # Caddy tourne maintenant sur l'hôte (pas de DNAT nécessaire).
   networking.nat = {
     enable = true;
     externalInterface = "ens18";
-    forwardPorts = [
-      {
-        sourcePort = 80;
-        destination = "${config.nixlab.network.caddyIp}:80";
-        proto = "tcp";
-      }
-    ];
   };
 
   system.stateVersion = "26.11";
