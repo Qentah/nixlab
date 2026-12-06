@@ -61,7 +61,12 @@ rm -f "$REPO_DIR/.cache/tarlist.txt"
 #   templates/     <- repertoire de templates (vide acceptable)
 #   metadata.yaml  <- metadata d image
 WORK="$REPO_DIR/.cache/image"
-rm -rf "$WORK"
+# Les chemins du Nix store extraits sont en lecture seule (répertoires 0555) :
+# rm -rf échoue même pour le propriétaire (bit d'écriture absent sur les
+# répertoires) — d'où le repli sudo, qui couvre aussi une extraction
+# précédente menée en root. Sans ce repli, set -e tue le script au
+# nettoyage d'un rootfs déjà extrait (seconde exécution).
+rm -rf "$WORK" 2>/dev/null || sudo rm -rf "$WORK"
 mkdir -p "$WORK/rootfs" "$WORK/templates"
 
 log "extrait l archive dans rootfs/ et prepare l import…"
