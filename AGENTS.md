@@ -88,12 +88,10 @@ then `lib.sh`.
   list).
 - Scripts source `lab.env` via `BASH_SOURCE`-relative path so they run from
   any cwd; keep new scripts consistent.
-- Gitignored: `.ssh/*` (except README and example), `secrets/*.age`,
-  `.cache/`, `result/`, `flake.lock`.
-- `flake.nix` sets `flake.regenerate-lock = "dirty"` (nix >= 2.19): on a dirty
-  tree, nix regenerates the lock and marks it `ignore` in the index — no
-  « Git tree is dirty » warning, no lock commit needed. On a clean tree the
-  lock is pinned normally.
+- gitignored: `.ssh/*` (except README and example), `secrets/*.age`,
+  `.cache/`, `result/`.
+- `flake.lock` est commité (épinglage reproductible des inputs) ; le mettre
+  à jour via `nix flake update` puis committer le lock.
 - Deploy over SSH: connect, `git pull`, run scripts. Default `admin`/`admin`,
   port 22 (bootstrap values; key auth recommended).
 - Comments and docs in French; keep for new files.
