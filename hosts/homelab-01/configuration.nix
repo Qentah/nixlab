@@ -84,11 +84,11 @@ in
   # Subtle Crypto du navigateur. Le port 80 redirige vers HTTPS.
   services.caddy = {
     enable = true;
-    # Répertoire de données accessible en écriture (certificats TLS auto-signés).
-    dataDir = "/var/lib/caddy";
-    # Pas de CapabilityBoundingSet CAP_NET_BIND_SERVICE dans le module : liaison
-    # sur :80/:443 en utilisateur root pour ce lab (à durcir plus tard).
-    user = "root";
+    # L'utilisateur « caddy » (créé par le module) : StateDirectory
+    # /var/lib/caddy + ProtectHome gérés par systemd. En « root », le
+    # $HOME du système est en lecture seule → Caddy échouait à écrire
+    # certificats et locks (mkdir /root/.local: read-only file system),
+    # et liait :443 sans CAP_NET_BIND_SERVICE.
     extraConfig = ''
       :80 {
         redir https://{host}{uri} permanent
