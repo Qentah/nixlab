@@ -75,14 +75,17 @@ properties:
 YAML
 
 # --- Suppression de l ancien alias puis import ---
+# NOTE : l import depuis un REPERTOIRE exige root côté Incus (contrôle euid
+# interne, pas contournable par un groupe d'administration) : d'où le sudo.
+# L'import en lecture seule (list) reste en utilisateur courant.
 if incus image list --format csv 2>/dev/null | grep -q "^$IMAGE_ALIAS,"; then
   log "suppression de l ancien alias $IMAGE_ALIAS…"
   FINGERPRINT=$(incus image list --format csv "$IMAGE_ALIAS" | head -1 | cut -d, -f1)
-  incus image delete "$FINGERPRINT"
+  sudo incus image delete "$FINGERPRINT"
 fi
 
 log "import dans Incus (alias $IMAGE_ALIAS)…"
-incus image import "$WORK" --alias "$IMAGE_ALIAS"
+sudo incus image import "$WORK" --alias "$IMAGE_ALIAS"
 
 log "images disponibles :"
 incus image list
