@@ -7,6 +7,11 @@
 # Liens de build Nix (résultats locaux des constructions de flakes)
 result
 
+# Lockfile régénéré automatiquement par nix sur arbre sale
+# (flake.regenerate-lock = "dirty" dans flake.nix → marque le fichier « ignore »
+# dans Git ; pas besoin de le committer ni de le figer à la main)
+flake.lock
+
 # Secrets chiffrés SOPS+age (chiffrés, mais hors du repo : générés côté hôte)
 secrets/*.age
 secrets/*.age.*
