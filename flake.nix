@@ -10,14 +10,6 @@
 {
   description = "NixLab — homelab NixOS + Incus : Caddy (hôte) + Vaultwarden";
 
-  # Arbre Git sale (modifs locales, hôte non resynchronisé) : nix régénère
-  # flake.lock (version nixpkgs réelle) ET le marque « ignore » dans Git —
-  # plus de warning « Git tree is dirty » ni de lock à committer à la main.
-  # Nécessite nix >= 2.19 ; le lock reste épinglé dès que l'arbre est propre.
-  flake = {
-    regenerate-lock = "dirty";
-  };
-
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
 
   outputs = { self, nixpkgs, ... }:
