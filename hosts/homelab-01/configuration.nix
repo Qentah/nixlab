@@ -84,18 +84,34 @@ in
   # Subtle Crypto du navigateur. Le port 80 redirige vers HTTPS.
   services.caddy = {
     enable = true;
-    # L'utilisateur « caddy » (créé par le module) : StateDirectory
+    # Utilisateur « caddy » dédié (défaut du module) : StateDirectory
     # /var/lib/caddy + ProtectHome gérés par systemd. En « root », le
     # $HOME du système est en lecture seule → Caddy échouait à écrire
-    # certificats et locks (mkdir /root/.local: read-only file system),
-    # et liait :443 sans CAP_NET_BIND_SERVICE.
+    # certificats et locks (mkdir /root/.local: read-only file system).
+
+    # Hôte headless sans certutil/NSS ni JAVA_HOME : Caddy échouait à
+    # installer sa racine CA locale dans les magasins de confiance
+    # système (« failed to install root certificate … tee: exit status 1 »
+    # à chaque démarrage). On saute cette installation ; la racine reste
+    # dans le stockage Caddy (pki/authorities/local/root.crt), importable
+    # à la main dans les clients si besoin.
+
+    # Un site « :443 » sans hôte n'active PAS le HTTPS automatique de
+    # Caddy (docs : « Not providing any hostnames or IP addresses in the
+    # config ») → aucun certificat n'est émis → le handshake échouait en
+    # « tlsv1 alert internal error » (en silence : logFormat = ERROR).
+    # Le site porte donc l'IP du hôte (nixlab.network.hostLanIp) : les IP
+    # sont servies via la CA interne (tls internal). Le bloc http:// porte
+    # le même hôte : ses routes (avec hôte) priment sur la redirection
+    # automatique, insérée après → redir 301 explicite et déterministe.
+    globalConfig = "skip_install_trust";
     extraConfig = ''
-      :80 {
+      http://${cfg.network.hostLanIp} {
         redir https://{host}{uri} permanent
       }
-      :443 {
+      ${cfg.network.hostLanIp} {
         tls internal
-        reverse_proxy ${config.nixlab.network.vaultIp}:${toString config.nixlab.vaultwardenPort}
+        reverse_proxy ${cfg.network.vaultIp}:${toString cfg.vaultwardenPort}
       }
     '';
   };
