@@ -180,28 +180,33 @@ Commencer avec une structure simple, qui pourra évoluer :
 ``` text
 homelab/
 ├── flake.nix
-├── flake.lock
+├── flake.lock              # généré au premier build (à committer)
 ├── README.md
+├── GLOSSARY.md             # vocabulaire du lab + décisions
+├── .sops.yaml              # configuration SOPS (clé publique age)
 ├── hosts/
 │   └── homelab-01/
 │       ├── configuration.nix
+│       ├── hardware-configuration.nix
 │       ├── incus.nix
 │       └── networking.nix
 ├── containers/
-│   ├── caddy/
+│   ├── base/
 │   │   └── configuration.nix
 │   └── vaultwarden/
 │       └── configuration.nix
 ├── modules/
-│   └── common.nix
-├── secrets/
-│   └── .sops.yaml
+│   ├── common.nix          # namespace nixlab.* — source de vérité
+│   └── container-base.nix
 └── scripts/
     ├── bootstrap-host.sh
     ├── build-image.sh
     ├── deploy.sh
     ├── backup.sh
-    └── restore.sh
+    ├── restore.sh
+    ├── lab.env             # dérive les constantes du flake (via facts.nix)
+    ├── lib.sh              # helpers partagés (log, die, wait_instance…)
+    └── facts.nix           # nixlab.* → « : "${VAR:="valeur"}" » pour le shell
 ```
 
 Adapter cette arborescence si une structure plus idiomatique NixOS est

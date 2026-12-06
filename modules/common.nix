@@ -7,16 +7,17 @@ let
 in
 {
   options.nixlab = {
-    # Domaine public derrière Caddy. Vide = Caddy écoute en HTTP simple sur :80
-    # (mode lab, pas de TLS). Renseigner un domaine + DNS pour activer le HTTPS
-    # automatique de Caddy (ACME).
-    domain = lib.mkOption {
+    # Point d'entrée public derrière Caddy (URL annoncée à Vaultwarden et
+    # vérifiée par scripts/deploy.sh verify). Pas de défaut ici : la valeur
+    # dérivée (https://<nixlab.network.hostLanIp>) est posée via lib.mkDefault
+    # dans le bloc config ci-dessous — surchargeable par n'importe quelle
+    # configuration hôte/conteneur.
+    publicUrl = lib.mkOption {
       type = lib.types.str;
-      default = "";
-      example = "lab.example.com";
+      example = "https://10.64.1.191";
       description = ''
-        Domaine public utilisé par Caddy comme reverse proxy. Si vide, Caddy
-        sert en HTTP simple (mode lab). À saisir pour activer TLS automatique.
+        URL publique utilisée par le proxy Caddy derrière lequel Vaultwarden
+        est exposé. Lue par DOMAIN de Vaultwarden et les tests de bout en bout.
       '';
     };
 
@@ -91,6 +92,14 @@ in
       description = "Port HTTP de Vaultwarden dans vault-01 (ROCKET_PORT).";
     };
 
+    # Port TCP d'écoute de l'interface web Incus (core.https_address du démon
+    # sur l'hôte ; ouvert dans le pare-feu hôte).
+    incusUiPort = lib.mkOption {
+      type = lib.types.port;
+      default = 8443;
+      description = "Port d'écoute de l'interface web/démon Incus sur l'hôte.";
+    };
+
     # Utilisateur administrateur présent dans l'image et les instances.
     adminUser = lib.mkOption {
       type = lib.types.str;
@@ -100,6 +109,10 @@ in
   };
 
   config = {
+    # Valeur par défaut dérivée : evite de recopier l IP LAN (localité).
+    # mkDefault → surchargeable par toute autre définition de nixlab.publicUrl.
+    nixlab.publicUrl = lib.mkDefault "https://${cfg.network.hostLanIp}";
+
     assertions = [
       {
         assertion = lib.hasInfix "." cfg.network.subnet;

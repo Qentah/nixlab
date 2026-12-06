@@ -1,0 +1,33 @@
+# Émet les constantes du lab au format shell « : "${VAR:="valeur"}" » (une
+# par ligne), dérivées de nixlab.* (modules/common.nix) via la configuration
+# hôte homelab-01. Sourcing par scripts/lab.env : le flake est la seule
+# source de vérité ; ne jamais recopier ces valeurs dans les scripts.
+#
+# Usage : nix eval --raw --impure --file scripts/facts.nix
+let
+  flake = builtins.getFlake (toString ../.);
+  n = flake.nixosConfigurations.homelab-01.config.nixlab;
+
+  # toJSON : chaînes entre guillemets JSON (sûres au shell), entiers nus.
+  v = builtins.toJSON;
+
+  # Une ligne « : "${NOM:="valeur"}" » : la valeur du flake sert de défaut,
+  # surchargeable par l'environnement avant le source de lab.env
+  # (contrepartie du « : "${VAR:=défaut}" » de l'ancien lab.env).
+  line = name: value: ": \"\${${name}:=${v value}}\"\n";
+in
+builtins.concatStringsSep "" [
+  (line "BRIDGE" n.network.bridge)
+  (line "SUBNET" n.network.subnet)
+  (line "GATEWAY" n.network.gateway)
+  (line "VAULT_IP" n.network.vaultIp)
+  (line "HOST_LAN_IP" n.network.hostLanIp)
+  (line "DNS_SERVER" (builtins.head n.network.dnsServers))
+  (line "VAULT_INSTANCE" n.instances.vault)
+  (line "VAULTWARDEN_PORT" n.vaultwardenPort)
+  (line "IMAGE_ALIAS" n.image.alias)
+  (line "VOLUME_NAME" n.image.volume)
+  (line "POOL" n.image.pool)
+  (line "ADMIN_USER" n.adminUser)
+  (line "PUBLIC_URL" n.publicUrl)
+]

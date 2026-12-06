@@ -44,13 +44,14 @@
 
       nixosConfigurations = {
         # --- Hôte physique NixOS ---
+        # Le flake ne passe que common.nix + configuration.nix : ce dernier
+        # importe hardware-configuration.nix, networking.nix et incus.nix
+        # (même convention qu'une liste unique, côté conteneurs).
         homelab-01 = lib.nixosSystem {
           inherit system;
           modules = [
             ./modules/common.nix
             ./hosts/homelab-01/configuration.nix
-            ./hosts/homelab-01/networking.nix
-            ./hosts/homelab-01/incus.nix
           ];
         };
 
