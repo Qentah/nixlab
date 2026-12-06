@@ -34,7 +34,7 @@ graphique**, en utilisant :
 -   **NixOS** pour le système hôte ;
 -   **Incus** pour créer et gérer les conteneurs système ;
 -   **Nix Flakes** pour décrire et construire les configurations ;
--   **Caddy** comme reverse proxy et point d'entrée HTTP/HTTPS ;
+-   **Caddy** comme reverse proxy sur l'hôte et point d'entrée HTTP/HTTPS ;
 -   **Vaultwarden** comme gestionnaire de mots de passe personnel ;
 -   **SSH** pour l'administration et le déploiement.
 
@@ -56,8 +56,7 @@ instances indépendantes gérées par Incus.
 2.  se connecter à cette machine en SSH ;
 3.  installer/activer Incus et initialiser son stockage et son réseau ;
 4.  construire ou importer une image NixOS compatible Incus ;
-5.  créer deux instances NixOS :
-    -   `caddy-01`
+5.  créer une instance NixOS :
     -   `vault-01`
 6.  appliquer leurs configurations déclaratives depuis le dépôt ;
 7.  accéder à Vaultwarden via un nom DNS HTTPS servi par Caddy ;
@@ -81,6 +80,7 @@ préférable à un orchestrateur maison.
                  | Hôte NixOS       |
                  | headless         |
                  |                  |
+                 | Caddy (hôte)     |
                  | Incus            |
                  | SSH              |
                  | Firewall         |
@@ -89,19 +89,17 @@ préférable à un orchestrateur maison.
                    Réseau Incus
                    10.20.10.0/24
                           |
-             +------------+------------+
-             |                         |
-      +------+-------+          +------+--------+
-      | caddy-01     |          | vault-01      |
-      | NixOS        |          | NixOS         |
-      |              |          |               |
-      | Caddy        |--------->| Vaultwarden   |
-      | TCP 80/443   |  8222    | TCP 8222      |
-      +--------------+          +------+--------+
-                                       |
-                                Volume persistant
-                                /var/lib/...
-                                données Vaultwarden
+                   +------+--------+
+                   | vault-01      |
+                   | NixOS         |
+                   |               |
+                   | Vaultwarden   |
+                   | TCP 8222      |
+                   +------+--------+
+                            |
+                     Volume persistant
+                     /var/lib/...
+                     données Vaultwarden
 ```
 
 Adresses d'exemple à adapter à la configuration réseau réelle :
@@ -109,7 +107,6 @@ Adresses d'exemple à adapter à la configuration réseau réelle :
   Élément                            Adresse
   -------------------------- ---------------
   Passerelle / hôte Incus       `10.20.10.1`
-  `caddy-01`                   `10.20.10.10`
   `vault-01`                   `10.20.10.20`
   Port interne Vaultwarden        `8222/tcp`
 
@@ -150,17 +147,6 @@ fonctions de plateforme :
 
 Pas de bureau graphique, pas de Kubernetes, pas de Docker, pas de Docker
 Compose, pas de conteneurs natifs NixOS.
-
-### Instance `caddy-01`
-
--   Système : NixOS dans un conteneur Incus.
--   Service : Caddy via le module NixOS `services.caddy`.
--   Rôle : reverse proxy HTTPS.
--   Configuration déclarative versionnée dans Git.
--   Reverse proxy vers `10.20.10.20:8222` (ou la valeur centralisée
-    correspondante).
--   Certificats automatiques si DNS et connectivité entrante le
-    permettent.
 
 ### Instance `vault-01`
 
@@ -301,7 +287,7 @@ justifient pas.
 1.  Construire ou importer l'image NixOS Incus.
 2.  Vérifier l'image et lui attribuer un alias local documenté.
 3.  Créer les volumes persistants nécessaires.
-4.  Lancer `caddy-01` et `vault-01`.
+4.  Lancer `vault-01`.
 5.  Vérifier le démarrage et l'accès SSH.
 
 ### Étape D --- Déploiement des configurations

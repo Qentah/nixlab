@@ -4,10 +4,10 @@
 # Usage : scripts/deploy.sh <étape>
 #   host        : nixos-rebuild switch de la configuration hôte (homelab-01)
 #   image       : voir scripts/build-image.sh
-#   instances   : crée les volumes/instances caddy-01 & vault-01 depuis l image
+#   instances   : crée le volume/instance vault-01 depuis l image
 #   secrets     : génère/distribue les secrets chiffrés (vaultwarden.env)
-#   configs     : déploie les toplevels caddy-01/vault-01 dans les instances
-#   check       : redémarre les instances et vérifie le bout en bout
+#   configs     : déploie le toplevel vault-01 dans l instance
+#   check       : redémarre l instance et vérifie le bout en bout
 #   all         : host + image + instances + secrets + configs + verify
 #
 # Chaque étape est idempotente et peut être rejouée indépendamment.
@@ -100,27 +100,9 @@ step_instances() {
     incus start "$name"
   }
 
-  # Caddy : proxy ; Vaultwarden : données sur volume partagé.
-  create_instance "$CADDY_INSTANCE"
+  # Vaultwarden : données sur volume partagé.
   create_instance "$VAULT_INSTANCE"
-
-  wait_instance "$CADDY_INSTANCE"
   wait_instance "$VAULT_INSTANCE"
-
-  # --- Devices proxy de Caddy (幂等 : on vérifie d abord) ---
-  log "devices proxy de $CADDY_INSTANCE…"
-  if ! incus config device show "$CADDY_INSTANCE" 2>/dev/null | grep -q '^web80:'; then
-    incus config device add "$CADDY_INSTANCE" web80 proxy \
-      listen="tcp:0.0.0.0:80" connect="tcp:$CADDY_IP:80"
-  else
-    log "proxy web80 déjà configuré"
-  fi
-  if ! incus config device show "$CADDY_INSTANCE" 2>/dev/null | grep -q '^web443:'; then
-    incus config device add "$CADDY_INSTANCE" web443 proxy \
-      listen="tcp:0.0.0.0:443" connect="tcp:$CADDY_IP:443"
-  else
-    log "proxy web443 déjà configuré"
-  fi
 
   # --- Volume Vaultwarden monté dans vault-01 ---
   log "montage du volume $VOLUME_NAME dans $VAULT_INSTANCE…"
@@ -135,8 +117,7 @@ step_instances() {
   incus start "$VAULT_INSTANCE"
   wait_instance "$VAULT_INSTANCE"
 
-  log "instances créées. IPs :"
-  log "  $CADDY_INSTANCE = $(incus_instance_ip "$CADDY_INSTANCE")"
+  log "instance créée. IP :"
   log "  $VAULT_INSTANCE = $(incus_instance_ip "$VAULT_INSTANCE")"
 }
 
@@ -169,11 +150,9 @@ step_configs() {
       "$toplevel/bin/switch-to-configuration" switch
   }
 
-  local caddy_ip vault_ip
-  caddy_ip="$(incus_instance_ip "$CADDY_INSTANCE")"
+  local vault_ip
   vault_ip="$(incus_instance_ip "$VAULT_INSTANCE")"
 
-  deploy_one caddy-01  "$CADDY_INSTANCE" "$caddy_ip"
   deploy_one vault-01  "$VAULT_INSTANCE" "$vault_ip"
 
   log "configs déployées."
@@ -230,11 +209,14 @@ step_verify() {
   incus list
 
   log "services dans les instances :"
-  for inst in "$CADDY_INSTANCE" "$VAULT_INSTANCE"; do
-    printf '--- %s ---\n' "$inst"
+  for inst in "$VAULT_INSTANCE"; do
+    printf '%s\n' "--- $inst ---"
     incus exec "$inst" -- systemctl is-system-running 2>/dev/null || true
-    incus exec "$inst" -- systemctl is-active caddy vaultwarden 2>/dev/null || true
+    incus exec "$inst" -- systemctl is-active vaultwarden 2>/dev/null || true
   done
+
+  log "service Caddy sur l'hôte :"
+  systemctl is-active caddy 2>/dev/null || true
 
   # Vaultwarden accessible directement sur son IP de bridge.
   log "curl http://$VAULT_IP:$VAULTWARDEN_PORT/ (attendu : 200)…"
@@ -242,8 +224,8 @@ step_verify() {
     && log "Vaultwarden OK ($VAULT_IP)" \
     || die "Vaultwarden inaccessible sur $VAULT_IP:$VAULTWARDEN_PORT"
 
-  # Caddy expose Vaultwarden sur le port 80 de l hôte.
-  log "curl http://$HOST_LAN_IP/ via Caddy (attendu : 200)…"
+  # Caddy sur l'hôte expose Vaultwarden sur le port 80.
+  log "curl http://$HOST_LAN_IP/ via Caddy hôte (attendu : 200)…"
   curl -fsS --max-time 10 "http://$HOST_LAN_IP/" >/dev/null \
     && log "Caddy OK ($HOST_LAN_IP)" \
     || die "Caddy inaccessible sur $HOST_LAN_IP"
@@ -285,7 +267,7 @@ Usage : scripts/deploy.sh <étape>
 
   host        nixos-rebuild switch de homelab-01
   image       construit et importe l image nixlab-nixos
-  instances   crée caddy-01 & vault-01 + volume Vaultwarden
+  instances   crée vault-01 + volume Vaultwarden
   secrets     génère/distribue les secrets chiffrés
   configs     déploie les toplevels dans les instances
   verify      vérifie le bout en bout (positif + négatif)
