@@ -70,6 +70,10 @@
     enable = true;
     allowedTCPPorts = [ 22 80 443 8443 ];
     trustedInterfaces = [ "incusbr0" ];
+    # Désactive le filtrage de chemin inverse strict pour permettre le trafic
+    # provenant de sous-réseaux routés (ex. Tailscale subnet router) dont la
+    # source (100.x.x.x) n'est pas directement joignable via ens18.
+    checkReversePath = false;
   };
 
   # Sortie Internet des conteneurs : masquerade natif géré par Incus
