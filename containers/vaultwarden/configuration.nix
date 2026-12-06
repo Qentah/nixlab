@@ -18,8 +18,8 @@ in
     config = {
       ROCKET_ADDRESS = "0.0.0.0";
       ROCKET_PORT = cfg.vaultwardenPort;
-      # URL publique annoncée aux clients (derrière le proxy Caddy).
-      DOMAIN = "http://${cfg.network.hostLanIp}";
+      # URL publique annoncée aux clients (derrière le proxy Caddy, HTTPS).
+      DOMAIN = "https://${cfg.network.hostLanIp}";
       SIGNUPS_ALLOWED = false;
       # Pas de SMTP dans le lab : invitations par l'UI admin uniquement.
       SMTP_HOST = null;

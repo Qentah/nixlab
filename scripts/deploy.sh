@@ -224,11 +224,18 @@ step_verify() {
     && log "Vaultwarden OK ($VAULT_IP)" \
     || die "Vaultwarden inaccessible sur $VAULT_IP:$VAULTWARDEN_PORT"
 
-  # Caddy sur l'hôte expose Vaultwarden sur le port 80.
-  log "curl http://$HOST_LAN_IP/ via Caddy hôte (attendu : 200)…"
-  curl -fsS --max-time 10 "http://$HOST_LAN_IP/" >/dev/null \
+  # Caddy sur l'hôte expose Vaultwarden en HTTPS sur le port 443
+  # (certificat auto-signé → -k pour ignorer la vérification).
+  log "curl https://$HOST_LAN_IP/ via Caddy hôte (attendu : 200)…"
+  curl -kfsS --max-time 10 "https://$HOST_LAN_IP/" >/dev/null \
     && log "Caddy OK ($HOST_LAN_IP)" \
     || die "Caddy inaccessible sur $HOST_LAN_IP"
+
+  # Le port 80 redirige désormais vers HTTPS (301).
+  log "vérif redirection HTTP→HTTPS sur $HOST_LAN_IP:80…"
+  curl -sS --max-time 10 -o /dev/null -w "%{http_code}" "http://$HOST_LAN_IP/" | grep -q 301 \
+    && log "OK : redirection 301 HTTP→HTTPS" \
+    || log "WARN : pas de redirection 301 détectée"
 
   # NÉGATIF : le port 8222 ne doit PAS être exposé sur l hôte.
   log "vérif négative : $HOST_LAN_IP:8222 doit être refusé…"

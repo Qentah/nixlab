@@ -76,15 +76,20 @@
     checkReversePath = false;
   };
 
-  # Caddy reverse proxy sur l'hôte : route le trafic HTTP (port 80) vers
-  # Vaultwarden dans vault-01.
+  # Caddy reverse proxy sur l'hôte : sert Vaultwarden en HTTPS (port 443)
+  # avec un certificat auto-signé (tls internal) pour satisfaire l'API
+  # Subtle Crypto du navigateur. Le port 80 redirige vers HTTPS.
   services.caddy = {
     enable = true;
     # Pas de CapabilityBoundingSet CAP_NET_BIND_SERVICE dans le module : liaison
-    # sur :80 en utilisateur root pour ce lab (à durcir plus tard).
+    # sur :80/:443 en utilisateur root pour ce lab (à durcir plus tard).
     user = "root";
     extraConfig = ''
       :80 {
+        redir https://{host}{uri} permanent
+      }
+      :443 {
+        tls internal
         reverse_proxy ${config.nixlab.network.vaultIp}:${toString config.nixlab.vaultwardenPort}
       }
     '';
