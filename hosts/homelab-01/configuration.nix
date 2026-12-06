@@ -63,10 +63,12 @@
 
   # Le pare-feu n'accepte SSH/HTTP/HTTPS que depuis le LAN ; le bridge Incus
   # est déclaré de confiance pour que les conteneurs joignent l'hôte et Internet.
+  # Le port 8443 est ouvert pour l'interface web Incus (daemon HTTPS) qui est
+  # activée par défaut (hosts/homelab-01/incus.nix : ui.enable = true).
   networking.nftables.enable = true;
   networking.firewall = {
     enable = true;
-    allowedTCPPorts = [ 22 80 443 ];
+    allowedTCPPorts = [ 22 80 443 8443 ];
     trustedInterfaces = [ "incusbr0" ];
   };
 
