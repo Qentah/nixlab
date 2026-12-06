@@ -10,9 +10,23 @@
 
   virtualisation.incus = {
     enable = true;
-    ui.enable = false;
+    # Serve the Incus web UI on the daemon's HTTPS listener and bind it on a
+    # TCP port so it is reachable over the network at https://10.64.1.191:8443
+    # (the daemon otherwise listens only on its local UNIX socket). The port is
+    # opened in the host firewall in configuration.nix. NOTE: this also exposes
+    # the Incus REST API on those interfaces -- keep it off untrusted networks.
+    ui.enable = true;
 
     preseed = {
+      # Expose the Incus daemon (and web UI) on a TCP port so it is reachable
+      # from the LAN at https://10.64.1.191:8443 (the daemon otherwise listens
+      # only on its local UNIX socket). The port is opened in the host firewall
+      # in configuration.nix. NOTE: this also exposes the Incus REST API on those
+      # interfaces -- keep it off untrusted networks.
+      config = {
+        "core.https_address" = "0.0.0.0:8443";
+      };
+
       networks = [
         {
           name = "incusbr0";

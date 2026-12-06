@@ -40,7 +40,10 @@ in
     "f /etc/nixlab/vaultwarden.env 0600 root root -"
   ];
 
-  # Figer la config réseau : le conteneur doit joindre Caddy/le LAN via eth0.
+  # Firewall : autoriser SSH (22) et Vaultwarden (8222) depuis le pont Incus.
+  # Le port 8222 n'est pas exposé sur le LAN externe (pas de DNAT hôte),
+  # mais doit être joignable par Caddy (10.20.10.10) et l'hôte pour les tests.
+  networking.firewall.allowedTCPPorts = [ 22 cfg.vaultwardenPort ];
   networking.useDHCP = false;
   networking.useNetworkd = true;
   # resolved (tiré par systemd-networkd) gère /etc/resolv.conf ; impossible de
