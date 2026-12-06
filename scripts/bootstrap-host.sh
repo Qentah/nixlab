@@ -33,7 +33,7 @@ if [ ! -f "$AGE_KEYFILE" ]; then
   nix shell "nixpkgs#age" -c age-keygen -o "$AGE_KEYFILE"
   PUB=$(sed -n 's/^# public key: //p' "$AGE_KEYFILE" | head -1)
   log "clé age publique : $PUB"
-  log "⚠ si cette clé diffère de celle de secrets/.sops.yaml, mettezla à jour"
+  log "⚠ si cette clé diffère de celle de secrets/.sops.yaml, mettez la à jour"
 else
   log "clé age déjà présente ($AGE_KEYFILE)"
   PUB=$(sed -n 's/^# public key: //p' "$AGE_KEYFILE" | head -1)
