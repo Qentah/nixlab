@@ -35,7 +35,7 @@
         ./modules/common.nix
         ./modules/container-base.nix
         lxcContainer
-      ]
+      ];
 
       nixosConfigurations = {
         # --- Hôte physique NixOS ---
