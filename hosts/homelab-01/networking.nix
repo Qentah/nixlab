@@ -6,4 +6,5 @@
 
 {
   networking.networkmanager.enable = true;
+  networking.interfaces.ens18.useDHCP = true;
 }
