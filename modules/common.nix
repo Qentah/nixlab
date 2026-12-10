@@ -14,7 +14,7 @@ in
     # configuration hôte/conteneur.
     publicUrl = lib.mkOption {
       type = lib.types.str;
-      example = "https://10.64.1.191";
+      example = "https://10.64.1.202";
       description = ''
         URL publique utilisée par le proxy Caddy derrière lequel Vaultwarden
         est exposé. Lue par DOMAIN de Vaultwarden et les tests de bout en bout.
@@ -54,7 +54,7 @@ in
       };
       hostLanIp = lib.mkOption {
         type = lib.types.str;
-        default = "10.64.1.191";
+        default = "10.64.1.202";
         description = "Adresse LAN de l'hôte (DOMAIN Vaultwarden, tests).";
       };
     };
