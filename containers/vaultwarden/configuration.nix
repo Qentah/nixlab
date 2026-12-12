@@ -22,6 +22,12 @@ in
       # Dérivée de nixlab.domain : vault.<domain>.
       DOMAIN = "https://vault.${cfg.domain}";
       SIGNUPS_ALLOWED = false;
+      # IP réelle du client derrière Caddy : Caddy positionne X-Forwarded-For.
+      # IP_HEADER doit correspondre à un en-tête réellement envoyé par le proxy,
+      # sinon Vaultwarden journalise « IP_HEADER config seems to be invalid ».
+      IP_HEADER = "X-Forwarded-For";
+      # Caddy (hôte) est le seul proxy de confiance vu depuis l'instance.
+      TRUSTED_PROXIES = "127.0.0.1,10.20.10.1,10.20.10.0/24";
       # Pas de SMTP dans le lab : invitations par l'UI admin uniquement.
       SMTP_HOST = null;
       ROCKET_LOG = "warn";
