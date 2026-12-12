@@ -221,6 +221,12 @@ step_verify() {
     && log "Caddy OK ($VAULT_PUBLIC_URL)" \
     || die "Caddy inaccessible sur $VAULT_PUBLIC_URL"
 
+  # Incus UI exposée publiquement derrière Caddy (incus.<domain>).
+  log "curl $INCUS_PUBLIC_URL/ via Caddy hôte (attendu : 200)…"
+  curl -kfsS --max-time 10 "$INCUS_PUBLIC_URL/" >/dev/null \
+    && log "Caddy OK ($INCUS_PUBLIC_URL)" \
+    || die "Caddy inaccessible sur $INCUS_PUBLIC_URL"
+
   # Le port 80 redirige désormais vers HTTPS (301).
   log "vérif redirection HTTP→HTTPS sur $HOST_LAN_IP:80…"
   curl -sS --max-time 10 -o /dev/null -w "%{http_code}" "http://$HOST_LAN_IP/" | grep -q 301 \

@@ -30,4 +30,5 @@ builtins.concatStringsSep "" [
   (line "POOL" n.image.pool)
   (line "ADMIN_USER" n.adminUser)
   (line "VAULT_PUBLIC_URL" "https://vault.${n.domain}")
+  (line "INCUS_PUBLIC_URL" "https://incus.${n.domain}")
 ]
