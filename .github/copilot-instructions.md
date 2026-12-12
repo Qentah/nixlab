@@ -139,6 +139,16 @@ Two distinct certificate modes — do not confuse them:
 - Incus image import needs `rootfs/` as an extracted directory, not a file;
   see `build-image.sh` comments.
 
+## Agents
+
+- `nixlab-operator` : agent spécialisé pour toute opération couverte par ce
+  repo (flakes NixOS, Incus, Caddy, Vaultwarden, scripts de déploiement,
+  réseau/firewall, secrets, dépannage du lab). **À utiliser en priorité**
+  pour toute tâche touchant ces sujets, via `runSubagent` avec
+  `agentName: "nixlab-operator"`, plutôt que de traiter manuellement.
+  Les autres agents (Explore, ai-team-*) ne sont à utiliser que pour des
+  sujets hors périmètre NixLab.
+
 ## Pointers
 
 - SSH connection params: `.ssh/connections.conf.example` (copy to

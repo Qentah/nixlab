@@ -1,117 +1,135 @@
-# NixLab
+# NixLab — guide agent
 
-NixOS homelab: headless host running Incus system containers; Caddy on the
-host reverse-proxies to Vaultwarden in `vault-01`. Flakes are source of truth;
-scripts only wire steps.
+## À faire d’abord
 
-## Validate
+- Pour toute tâche NixLab couverte (NixOS, Incus, Caddy, Vaultwarden, réseau,
+  secrets ou scripts d’exploitation), délègue d’abord à `nixlab-operator` via
+  `runSubagent` avec `agentName: "nixlab-operator"`.
+- Avant de modifier, lis la configuration et le script source concernés. Garde
+  chaque modification limitée à une seule préoccupation et ne modifie pas les
+  fichiers générés.
+- Pour une opération, respecte le processus SSH ci-dessous ; ne lance aucune
+  opération de déploiement sans demande explicite.
 
-No test suite. Validation = `nix flake check` + building each toplevel. Nix
-is unavailable on this Windows dev machine, so run on the host or in CI.
+## Règles du projet
+
+- Les flakes sont la source de vérité ; les scripts ne font que relier les
+  opérations. Centralise toute constante réseau, instance, image, volume ou
+  port dans `modules/common.nix` sous `nixlab.*`. `scripts/facts.nix` et
+  `scripts/lab.env` transmettent ces valeurs aux scripts : ne les recopie pas.
+- La composition hôte est définie par `flake.nix` et les imports de
+  `hosts/homelab-01/configuration.nix`. Les configurations de conteneur
+  n’importent que des modules sans dépendance à `pkgs` ; le flake injecte les
+  modules dépendants de `pkgs` via `containerModules`. Ne modifie pas
+  `hosts/homelab-01/hardware-configuration.nix` : il est généré.
+- Maintiens le port Vaultwarden 8222 interne à l’instance ; le contrôle
+  négatif de `scripts/deploy.sh verify` doit continuer à confirmer qu’il n’est
+  pas exposé sur le LAN hôte.
+- Distingue les TLS : Caddy utilise `tls internal` pour l’accès LAN ; le
+  domaine public utilise Let's Encrypt avec DNS-01. Le token DNS reste dans
+  `secrets/caddy.env` et n’entre jamais dans Git ni dans le store Nix.
+- Les données persistantes résident dans le volume Incus. Les secrets sont
+  distribués à l’exécution avec SOPS/age, jamais commités ni incorporés au
+  store Nix. Préserve les règles d’ignorés existantes.
+- Écris les commentaires et la documentation en français.
+
+## Validation
+
+Il n’y a pas de suite de tests. Nix n’est pas installé sur l’environnement
+Windows : ne lance pas de commande Nix localement. Depuis Windows, si Bash est
+disponible, la validation locale possible est `bash -n scripts/*.sh`.
+Sur l’hôte Nix ou en CI, exécute `nix flake check`, puis construis les
+toplevels concernés. Validation complète actuelle :
 
 ```bash
 nix flake check
 nix build .#nixosConfigurations.homelab-01.config.system.build.toplevel
 nix build .#nixosConfigurations.nixlab-base.config.system.build.tarball
 nix build .#nixosConfigurations.vault-01.config.system.build.toplevel
-nix eval --raw --impure --file scripts/facts.nix  # dérive shell des constantes
-bash -n scripts/*.sh                              # syntaxe des scripts (développeur)
+nix eval --raw --impure --file scripts/facts.nix
 ```
 
-Done when: `nix flake check` passes and the relevant toplevel builds.
+Un changement de déploiement est terminé lorsque les vérifications positives
+et négatives de `./scripts/deploy.sh verify` passent.
 
-## Operate
+## Déploiement SSH
 
-Scripts run on the host after `git pull`; each step is idempotent.
+Le déploiement est une opération distante, jamais une conséquence implicite
+d’une modification de code. Ne lance aucune commande qui modifie l’hôte ou les
+instances sans demande explicite de déploiement. `scripts/deploy.sh` est la
+source de vérité pour les étapes et leur ordre ; consulte son aide et son
+`step_all` avant toute opération.
 
-```bash
-./scripts/bootstrap-host.sh   # one-time: nix features, SSH/age keys
-./scripts/build-image.sh      # build + import nixlab-nixos image
-./scripts/deploy.sh host      # nixos-rebuild switch homelab-01
-./scripts/deploy.sh instances # create vault-01 + persistent volume
-./scripts/deploy.sh configs   # push vault-01 toplevel into instance
-./scripts/deploy.sh secrets   # generate/distribute vaultwarden.env
-./scripts/deploy.sh verify    # end-to-end checks (positive + negative)
-./scripts/deploy.sh all       # host + image + instances + secrets + configs + verify
-./scripts/backup.sh           # encrypted Vaultwarden volume backup
-./scripts/restore.sh <archive.tar.age>
-```
+### Procédure reproductible
 
-`deploy.sh` takes one step. `lab.env` sources the shared vars (network,
-instance names, ports, public URL) from the flake via `scripts/facts.nix` —
-single source: `modules/common.nix` (`nixlab.*`); sourced by every script,
-overridable via env. Shared helpers (log/die/require_cmd/wait_instance/
-volume_path/age_pub) live in `scripts/lib.sh`; scripts source `lab.env`
-then `lib.sh`.
+1. **Préparer et valider le changement côté développement.** Vérifie les
+  changements et l’absence de secrets en clair. Exécute les validations
+  disponibles ; Nix s’exécute sur l’hôte ou en CI, pas sur le poste Windows.
+2. **Publier le commit à déployer.** Committe et pousse les changements depuis
+  le poste de développement vers le dépôt distant. Vérifie que le commit
+  contient les bons fichiers et aucun secret. Les fichiers secrets ignorés
+  doivent être provisionnés séparément sur l’hôte.
+3. **Déterminer les paramètres SSH effectifs de cette machine** depuis le
+  fichier local ignoré `.ssh/connections.conf`, s’il existe. C’est la source
+  effective des valeurs ; ne jamais afficher son contenu ni recopier ses
+  valeurs dans le dépôt. `.ssh/connections.conf.example` est uniquement un
+  gabarit à copier et adapter si le fichier réel est absent. Les noms des
+  variables du gabarit sont `NIXLAB_SSH_HOST`, `NIXLAB_SSH_USER`,
+  `NIXLAB_SSH_PASSWORD` et `NIXLAB_SSH_PORT` ; les valeurs par défaut
+  documentées dans `README.md` sont l’utilisateur `admin`, le mot de passe
+  `admin` et le port `22`. Utiliser les vraies valeurs locales sans les
+  imprimer ; saisir le mot de passe uniquement à l’invite SSH si nécessaire.
+  Puis **ouvrir une session SSH interactive** avec ces paramètres sur l’hôte
+  Nix. Cette session permet aux scripts de demander `sudo` lorsque nécessaire.
+4. **Mettre à jour le clone sur l’hôte**, dans son répertoire existant :
 
-## Architecture
+  ```bash
+  cd <répertoire-du-clone>
+  git status --short --branch
+  git branch --show-current
+  git pull --ff-only
+  git status --short --branch
+  git log -1 --oneline
+  ```
 
-- `flake.nix`: three configs — `homelab-01` (host: Caddy, Incus, firewall,
-  SSH), `nixlab-base` (container template image), `vault-01` (Vaultwarden,
-  applied via `nix copy` + `switch-to-configuration`).
-- `modules/common.nix`: `nixlab.*` option namespace centralizing names, IPs,
-  ports, public URL (`publicUrl`), Incus UI port (`incusUiPort`),
-  image/volume names. Both host and container configs read from it; never
-  duplicate these values (see `GLOSSARY.md`, « Constantes du lab »).
-- `modules/container-base.nix`: shared container socle (admin user + SSH key,
-  passwordless sudo, Nix flakes, base packages). Flake-injected
-  into every container config (not imported by container files — `pkgs` is
-  out of scope there).
-- Flake also injects `lxc-container.nix` (containers) and
-  `vaultwardenModule` (vault-01). No Incus guest-agent module in containers:
-  the nixpkgs agent loader expects 9p/cdrom drives (VM only) → structural
-  failure in LXC containers (`degraded`); incusd covers `exec`, IPs and
-  clean shutdown from the host.
-- Networking: LAN via NetworkManager (`ens18`, DHCP); Incus bridge
-  `incusbr0` = `10.20.10.1/24` with NAT, preseeded in
-  `hosts/homelab-01/incus.nix`. `vault-01` static IP `10.20.10.20` in
-  `containers/vaultwarden/configuration.nix`.
-- Caddy on host reverse-proxies `:443` → `vault-01:8222` (self-signed
-  `tls internal`). Port 8222 stays internal to the instance.
-- Persistent data: Incus volume `nixlab-vaultwarden` mounted at
-  `/var/lib/vaultwarden` in `vault-01`.
-- Secrets: SOPS + age; public key in `.sops.yaml`. `deploy.sh secrets`
-  writes `/etc/nixlab/vaultwarden.env` (mode 0600) inside the instance.
-  `secrets/*.age` is gitignored.
+  Vérifie avant le pull que le clone est sur la branche attendue et ne
+  contient aucune modification locale. Après le pull, confirme que le commit
+  affiché est celui qui a été publié et que l’arbre de travail est propre.
+  Si le pull échoue, diverge ou révèle des changements locaux, arrête-toi et
+  résous l’écart avant tout déploiement ; ne réinitialise ni ne force le clone.
+5. **Choisir les étapes à exécuter.** Lance `./scripts/deploy.sh help`, puis
+  suis les dépendances décrites par le script. Pour un déploiement complet
+  explicitement demandé, utilise `./scripts/deploy.sh all` : il enchaîne
+  `host → image → instances → secrets → configs → verify`. Ne relance pas
+  séparément les étapes déjà exécutées par `all`. Pour une demande partielle,
+  exécute uniquement les étapes nécessaires, dans l’ordre défini par le
+  script, puis lance `./scripts/deploy.sh verify`.
+6. **Contrôler le résultat.** Le déploiement est réussi uniquement si les
+  commandes se terminent sans erreur et `verify` passe, notamment son
+  contrôle négatif qui confirme que le port Vaultwarden 8222 n’est pas exposé
+  sur l’hôte. En cas d’échec, arrête la séquence, conserve le diagnostic et
+  ne prétends pas que le déploiement est terminé.
 
-## Conventions
+Dans la séquence `all`, `host` applique d’abord la configuration de l’hôte ;
+`secrets` doit ensuite précéder `configs`, qui bascule la configuration
+Vaultwarden et exige `/etc/nixlab/vaultwarden.env`. Si Caddy DNS-01 est utilisé,
+le fichier local ignoré `secrets/caddy.env` doit être présent sur le clone au
+moment de l’étape `host`. Ne copie, n’affiche et ne committe jamais les secrets
+en clair ; `bootstrap-host.sh` prépare les clés et fonctionnalités Nix, mais
+ne clone ni ne met à jour le dépôt et ne déploie pas.
 
-- nixpkgs pinned to `nixos-26.11` in `flake.nix`; `system.stateVersion`
-  `26.11` everywhere.
-- Container configs import only pkgs-free modules; pkgs-dependent ones are
-  flake-injected. Add new container modules to `containerModules` in
-  `flake.nix`.
-- Containers: `system.installer.channel.disableSandbox = true` (in
-  `container-base.nix`) — LXC/Incus provides no kernel namespaces for the
-  Nix sandbox; this only affects the bundled-channel init
-  (`nix-channel-init`).
-- Every network/instance/image value goes through `nixlab.*` in
-  `modules/common.nix`, not individual configs or scripts. Shell scripts get
-  the values from `scripts/facts.nix` (evaluated by `lab.env`, single
-  `nix eval`); host Nix files read them via `cfg.*`.
-- Host composition mirrors containers: the flake passes only `common.nix` +
-  `hosts/homelab-01/configuration.nix`; that file imports
-  `hardware-configuration.nix`, `networking.nix` and `incus.nix` (one module
-  list).
-- Scripts source `lab.env` via `BASH_SOURCE`-relative path so they run from
-  any cwd; keep new scripts consistent.
-- gitignored: `.ssh/*` (except README and example), `secrets/*.age`,
-  `.cache/`, `result/`.
-- `flake.lock` est commité (épinglage reproductible des inputs) ; le mettre
-  à jour via `nix flake update` puis committer le lock.
-- Deploy over SSH: connect, `git pull`, run scripts. Default `admin`/`admin`,
-  port 22 (bootstrap values; key auth recommended).
-- Comments and docs in French; keep for new files.
-- `hardware-configuration.nix` is generated; edit the source config, not
-  this file.
-- Incus image import needs `rootfs/` as an extracted directory, not a file;
-  see `build-image.sh` comments.
+Pour l’amorçage, la construction d’image, les sauvegardes et les restaurations,
+consulte les aides et commentaires des scripts concernés (`scripts/bootstrap-host.sh`,
+`scripts/build-image.sh`, `scripts/backup.sh`, `scripts/restore.sh`). Les
+scripts sourcent `lab.env` puis `lib.sh` relativement à leur propre chemin ;
+conserve ce modèle pour tout nouveau script.
 
-## Pointers
+Un hook Git est fourni dans `.githooks/pre-commit` et appelle
+`scripts/check-connections.sh` : il vérifie que `.ssh/connections.conf` existe
+et, sinon, indique de le créer depuis `.ssh/connections.conf.example`. Activer
+une fois par clone avec `git config core.hooksPath .githooks`. Le fichier réel
+reste ignoré et ne doit jamais être commité.
 
-- SSH connection params: `.ssh/connections.conf.example` (copy to
-  `.ssh/connections.conf`, gitignored).
-- Image import details: comments in `scripts/build-image.sh`.
-- Lab vocabulary (constantes du lab, point d'entrée public) : `GLOSSARY.md`.
-- Human-facing mission/architecture: `README.md`.
+Pour les termes du lab, consulte `GLOSSARY.md` ; pour sa mission et son
+architecture destinées aux humains, consulte `README.md`.
 

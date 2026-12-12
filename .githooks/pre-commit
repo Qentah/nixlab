@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Hook Git pre-commit : rappelle de créer .ssh/connections.conf si absent.
+# Activation (une fois par clone) :
+#   git config core.hooksPath .githooks
+set -euo pipefail
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+exec "$REPO_ROOT/scripts/check-connections.sh"
