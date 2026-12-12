@@ -109,7 +109,7 @@ in
     # de mismatch) ; lib.fakeHash déclenche ce calcul.
     package = pkgs.caddy.withPlugins {
       plugins = [ "github.com/caddy-dns/infomaniak@v1.0.2" ];
-      hash = lib.fakeHash;
+      hash = "sha256-pJhEyf+XE/xvYp6+7X8Cop6rFz29NzKv3aaaaW+jp3U=";
     };
 
     # Token Infomaniak fourni hors du store Nix via fichier non suivi.

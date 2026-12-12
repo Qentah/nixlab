@@ -34,10 +34,10 @@ step_host() {
   fi
 
   log "nixos-rebuild switch --flake .#homelab-01…"
-  sudo -E nixos-rebuild switch --flake "$REPO_DIR#homelab-01"
+  sudo -H -E nixos-rebuild switch --flake "$REPO_DIR#homelab-01"
 
   log "idempotence : second switch (doit être sans changement)…"
-  sudo -E nixos-rebuild switch --flake "$REPO_DIR#homelab-01"
+  sudo -H -E nixos-rebuild switch --flake "$REPO_DIR#homelab-01"
 
   # Distribution du token Infomaniak (fichier non suivi) vers /etc/nixlab/caddy.env
   # pour services.caddy.environmentFile (challenge DNS-01). Jamais dans le store.
