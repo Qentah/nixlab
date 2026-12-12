@@ -7,14 +7,28 @@ let
 in
 {
   options.nixlab = {
+    # Nom de domaine public servant Vaultwarden (certificat Let's Encrypt via
+    # Caddy, challenge DNS-01 Infomaniak). Source de vérité unique pour le
+    # domaine ; utilisé pour dériver nixlab.publicUrl.
+    domain = lib.mkOption {
+      type = lib.types.str;
+      default = "vault.qenta.fr";
+      example = "vault.qenta.fr";
+      description = ''
+        Nom de domaine public servant Vaultwarden derrière Caddy. Le certificat
+        est obtenu par challenge DNS-01 (Infomaniak). L'IP LAN conserve un
+        certificat auto-signé (tls internal).
+      '';
+    };
+
     # Point d'entrée public derrière Caddy (URL annoncée à Vaultwarden et
     # vérifiée par scripts/deploy.sh verify). Pas de défaut ici : la valeur
-    # dérivée (https://<nixlab.network.hostLanIp>) est posée via lib.mkDefault
-    # dans le bloc config ci-dessous — surchargeable par n'importe quelle
+    # dérivée (https://<nixlab.domain>) est posée via lib.mkDefault dans le
+    # bloc config ci-dessous — surchargeable par n'importe quelle
     # configuration hôte/conteneur.
     publicUrl = lib.mkOption {
       type = lib.types.str;
-      example = "https://10.64.1.202";
+      example = "https://vault.qenta.fr";
       description = ''
         URL publique utilisée par le proxy Caddy derrière lequel Vaultwarden
         est exposé. Lue par DOMAIN de Vaultwarden et les tests de bout en bout.
@@ -109,9 +123,9 @@ in
   };
 
   config = {
-    # Valeur par défaut dérivée : evite de recopier l IP LAN (localité).
+    # Valeur par défaut dérivée du domaine public (Let's Encrypt).
     # mkDefault → surchargeable par toute autre définition de nixlab.publicUrl.
-    nixlab.publicUrl = lib.mkDefault "https://${cfg.network.hostLanIp}";
+    nixlab.publicUrl = lib.mkDefault "https://${cfg.domain}";
 
     assertions = [
       {

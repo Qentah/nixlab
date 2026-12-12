@@ -104,13 +104,30 @@ in
     # sont servies via la CA interne (tls internal). Le bloc http:// porte
     # le même hôte : ses routes (avec hôte) priment sur la redirection
     # automatique, insérée après → redir 301 explicite et déterministe.
+    # Caddy reconstruit avec le plugin DNS Infomaniak pour le challenge DNS-01.
+    # Le hash est dérivé au premier build (nix affiche le hash attendu en cas
+    # de mismatch) ; lib.fakeHash déclenche ce calcul.
+    package = pkgs.caddy.withPlugins {
+      plugins = [ "github.com/caddy-dns/infomaniak@v1.0.2" ];
+      hash = lib.fakeHash;
+    };
+
+    # Token Infomaniak fourni hors du store Nix via fichier non suivi.
+    environmentFile = "/etc/nixlab/caddy.env";
+
     globalConfig = "skip_install_trust";
     extraConfig = ''
       http://${cfg.network.hostLanIp} {
-        redir https://{host}{uri} permanent
+        redir https://${cfg.domain}{uri} permanent
       }
       ${cfg.network.hostLanIp} {
         tls internal
+        reverse_proxy ${cfg.network.vaultIp}:${toString cfg.vaultwardenPort}
+      }
+      ${cfg.domain} {
+        tls {
+          dns infomaniak {$INFOMANIAK_API_TOKEN}
+        }
         reverse_proxy ${cfg.network.vaultIp}:${toString cfg.vaultwardenPort}
       }
     '';

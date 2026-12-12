@@ -17,10 +17,14 @@ Incus, utilisateur admin, URL publique) sont déclarées **une seule fois** dans
 ## Point d'entrée public
 
 `nixlab.publicUrl` : l'URL publique derrière Caddy qui expose Vaultwarden
-(défaut `https://<nixlab.network.hostLanIp>`). Lue par le `DOMAIN` de
-Vaultwarden (container) et par `scripts/deploy.sh verify`. Caddy écoute en
-général sur `:443` (`tls internal`) : cette option n'oriente que le nom d'URL,
-pas le mode d'Emission du certificat.
+(défaut `https://<nixlab.domain>`, soit `https://vault.qenta.fr`). Lue par le
+`DOMAIN` de Vaultwarden (container) et par `scripts/deploy.sh verify`.
+
+`nixlab.domain` : nom de domaine public servant Vaultwarden. Le certificat est
+obtenu par Let's Encrypt via challenge DNS-01 (Infomaniak) ; l'IP LAN conserve
+un certificat auto-signé (`tls internal`). Le token Infomaniak est fourni via
+`services.caddy.environmentFile` (fichier non suivi `secrets/caddy.env`),
+jamais dans le store Nix.
 
 ## ADR / décisions
 

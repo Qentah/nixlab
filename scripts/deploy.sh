@@ -38,6 +38,17 @@ step_host() {
 
   log "idempotence : second switch (doit être sans changement)…"
   sudo -E nixos-rebuild switch --flake "$REPO_DIR#homelab-01"
+
+  # Distribution du token Infomaniak (fichier non suivi) vers /etc/nixlab/caddy.env
+  # pour services.caddy.environmentFile (challenge DNS-01). Jamais dans le store.
+  if [ -f "$REPO_DIR/secrets/caddy.env" ]; then
+    sudo mkdir -p /etc/nixlab
+    sudo install -m 0600 "$REPO_DIR/secrets/caddy.env" /etc/nixlab/caddy.env
+    log "token Infomaniak distribué (/etc/nixlab/caddy.env)"
+  else
+    log "WARN : secrets/caddy.env absent — Caddy DNS-01 échouera"
+  fi
+
   log "hôte déployé."
 }
 

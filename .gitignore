@@ -11,5 +11,10 @@ result
 secrets/*.age
 secrets/*.age.*
 
+# Secrets en clair pour Caddy (token Infomaniak, etc.) : jamais commités.
+# Gabarit suivi : secrets/caddy.env.example
+secrets/*.env
+secrets/*.token
+
 # Cache de construction d'images Incus
 .cache/
