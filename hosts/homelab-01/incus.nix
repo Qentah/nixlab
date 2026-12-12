@@ -15,16 +15,18 @@ in
 
   virtualisation.incus = {
     enable = true;
-    # Interface web Incus sur le listener HTTPS du démon, bindée sur un port
-    # TCP (nixlab.incusUiPort) pour être joignable depuis le LAN : le démon
-    # n'écoute sinon que son socket UNIX local. Le port est ouvert dans le
-    # pare-feu hôte (configuration.nix). NOTE : cela expose aussi l'API REST
-    # Incus sur ces interfaces — à garder hors des réseaux non fiables.
+    # Interface web Incus : activée, mais le démon n'écoute que sur le loopback
+    # (core.https_address = 127.0.0.1). L'exposition externe se fait via Caddy
+    # (incus.qenta.fr) — voir hosts/homelab-01/configuration.nix.
     ui.enable = true;
 
     preseed = {
       config = {
-        "core.https_address" = "0.0.0.0:${toString cfg.incusUiPort}";
+        # L'UI/API Incus n'est plus exposée sur le LAN : elle n'écoute que sur
+        # le loopback. L'accès externe se fait via Caddy (incus.lab.qenta.fr),
+        # qui relaie vers ce port en HTTPS avec vérification TLS désactivée
+        # côté backend (certificat auto-signé d'Incus). Voir configuration.nix.
+        "core.https_address" = "127.0.0.1:${toString cfg.incusUiPort}";
       };
 
       networks = [

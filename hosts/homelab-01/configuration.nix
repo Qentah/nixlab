@@ -66,12 +66,13 @@ in
 
   # Le pare-feu n'accepte SSH/HTTP/HTTPS que depuis le LAN ; le bridge Incus
   # est déclaré de confiance pour que les conteneurs joignent l'hôte et Internet.
-  # Le port UI Incus (nixlab.incusUiPort) est ouvert pour l'interface web du
-  # démon (hosts/homelab-01/incus.nix : ui.enable = true).
+  # Le port UI Incus (nixlab.incusUiPort) n'est PLUS ouvert : l'UI/API Incus
+  # n'écoute que sur le loopback (hosts/homelab-01/incus.nix) et est exposée
+  # au LAN/Internet uniquement via Caddy (incus.<domain>).
   networking.nftables.enable = true;
   networking.firewall = {
     enable = true;
-    allowedTCPPorts = [ 22 80 443 cfg.incusUiPort ];
+    allowedTCPPorts = [ 22 80 443 ];
     trustedInterfaces = [ cfg.network.bridge ];
     # Désactive le filtrage de chemin inverse strict pour permettre le trafic
     # provenant de sous-réseaux routés (ex. Tailscale subnet router) dont la
@@ -118,17 +119,28 @@ in
     globalConfig = "skip_install_trust";
     extraConfig = ''
       http://${cfg.network.hostLanIp} {
-        redir https://${cfg.domain}{uri} permanent
+        redir https://vault.${cfg.domain}{uri} permanent
       }
       ${cfg.network.hostLanIp} {
         tls internal
         reverse_proxy ${cfg.network.vaultIp}:${toString cfg.vaultwardenPort}
       }
-      ${cfg.domain} {
+      *.${cfg.domain} {
         tls {
           dns infomaniak {$INFOMANIAK_API_TOKEN}
         }
-        reverse_proxy ${cfg.network.vaultIp}:${toString cfg.vaultwardenPort}
+        @vault host vault.${cfg.domain}
+        handle @vault {
+          reverse_proxy ${cfg.network.vaultIp}:${toString cfg.vaultwardenPort}
+        }
+        @incus host incus.${cfg.domain}
+        handle @incus {
+          reverse_proxy https://127.0.0.1:${toString cfg.incusUiPort} {
+            transport http {
+              tls_insecure_skip_verify
+            }
+          }
+        }
       }
     '';
   };

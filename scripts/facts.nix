@@ -29,5 +29,5 @@ builtins.concatStringsSep "" [
   (line "VOLUME_NAME" n.image.volume)
   (line "POOL" n.image.pool)
   (line "ADMIN_USER" n.adminUser)
-  (line "PUBLIC_URL" n.publicUrl)
+  (line "VAULT_PUBLIC_URL" "https://vault.${n.domain}")
 ]

@@ -7,33 +7,20 @@ let
 in
 {
   options.nixlab = {
-    # Nom de domaine public servant Vaultwarden (certificat Let's Encrypt via
-    # Caddy, challenge DNS-01 Infomaniak). Source de vérité unique pour le
-    # domaine ; utilisé pour dériver nixlab.publicUrl.
+    # Domaine de base du lab. Source de vérité unique pour les sous-domaines
+    # (vault.<domain>, incus.<domain>, …) et les certificats wildcard.
     domain = lib.mkOption {
       type = lib.types.str;
-      default = "vault.qenta.fr";
-      example = "vault.qenta.fr";
+      default = "lab.qenta.fr";
+      example = "lab.qenta.fr";
       description = ''
-        Nom de domaine public servant Vaultwarden derrière Caddy. Le certificat
-        est obtenu par challenge DNS-01 (Infomaniak). L'IP LAN conserve un
-        certificat auto-signé (tls internal).
+        Domaine de base du lab (sans sous-domaine). Les services sont exposés
+        sous des sous-domaines dérivés : vault.<domain>, incus.<domain>, etc.
+        Le certificat est obtenu en wildcard (*.<domain>) par challenge DNS-01
+        (Infomaniak). L'IP LAN conserve un certificat auto-signé (tls internal).
       '';
     };
 
-    # Point d'entrée public derrière Caddy (URL annoncée à Vaultwarden et
-    # vérifiée par scripts/deploy.sh verify). Pas de défaut ici : la valeur
-    # dérivée (https://<nixlab.domain>) est posée via lib.mkDefault dans le
-    # bloc config ci-dessous — surchargeable par n'importe quelle
-    # configuration hôte/conteneur.
-    publicUrl = lib.mkOption {
-      type = lib.types.str;
-      example = "https://vault.qenta.fr";
-      description = ''
-        URL publique utilisée par le proxy Caddy derrière lequel Vaultwarden
-        est exposé. Lue par DOMAIN de Vaultwarden et les tests de bout en bout.
-      '';
-    };
 
     network = {
       bridge = lib.mkOption {
@@ -123,10 +110,6 @@ in
   };
 
   config = {
-    # Valeur par défaut dérivée du domaine public (Let's Encrypt).
-    # mkDefault → surchargeable par toute autre définition de nixlab.publicUrl.
-    nixlab.publicUrl = lib.mkDefault "https://${cfg.domain}";
-
     assertions = [
       {
         assertion = lib.hasInfix "." cfg.network.subnet;

@@ -213,13 +213,13 @@ step_verify() {
 
   # Caddy sur l'hôte expose Vaultwarden en HTTPS sur le port 443
   # (certificat auto-signé → -k pour ignorer la vérification).
-  # PUBLIC_URL : point d'entrée public annoncé (nixlab.publicUrl, dérivé du
-  # flake par lab.env) — la vérification suit la valeur centrale, pas une IP
-  # recopiée.
-  log "curl $PUBLIC_URL/ via Caddy hôte (attendu : 200)…"
-  curl -kfsS --max-time 10 "$PUBLIC_URL/" >/dev/null \
-    && log "Caddy OK ($PUBLIC_URL)" \
-    || die "Caddy inaccessible sur $PUBLIC_URL"
+  # VAULT_PUBLIC_URL : point d'entrée public de Vaultwarden (vault.<domain>,
+  # dérivé du flake par lab.env) — la vérification suit la valeur centrale,
+  # pas une IP recopiée.
+  log "curl $VAULT_PUBLIC_URL/ via Caddy hôte (attendu : 200)…"
+  curl -kfsS --max-time 10 "$VAULT_PUBLIC_URL/" >/dev/null \
+    && log "Caddy OK ($VAULT_PUBLIC_URL)" \
+    || die "Caddy inaccessible sur $VAULT_PUBLIC_URL"
 
   # Le port 80 redirige désormais vers HTTPS (301).
   log "vérif redirection HTTP→HTTPS sur $HOST_LAN_IP:80…"
