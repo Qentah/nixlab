@@ -49,6 +49,16 @@ step_host() {
     log "WARN : secrets/caddy.env absent — Caddy DNS-01 échouera"
   fi
 
+  # Distribution de la config rclone (credentials Freebox + kDrive).
+  # Jamais dans le store Nix ; fichier non suivi distribué à l'exécution.
+  if [ -f "$REPO_DIR/secrets/rclone.conf" ]; then
+    sudo mkdir -p /etc/nixlab
+    sudo install -m 0600 "$REPO_DIR/secrets/rclone.conf" /etc/nixlab/rclone.conf
+    log "config rclone distribuée (/etc/nixlab/rclone.conf)"
+  else
+    log "WARN : secrets/rclone.conf absent — les backups distants échoueront"
+  fi
+
   log "hôte déployé."
 }
 

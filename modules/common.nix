@@ -107,6 +107,41 @@ in
       default = "admin";
       description = "Utilisateur Linux administrateur (SSH par clé, sudo).";
     };
+
+    # Sauvegardes Vaultwarden : hot (horaire, incrémental, Freebox SMB)
+    # et cold (quotidien, archive chiffrée, kDrive Infomaniak).
+    backup = {
+      freeboxRemote = lib.mkOption {
+        type = lib.types.str;
+        default = "freebox";
+        description = "Nom du remote rclone Freebox (SMB3).";
+      };
+      freeboxPath = lib.mkOption {
+        type = lib.types.str;
+        default = "vaultwarden/hot";
+        description = "Chemin de base sur le share Freebox (répertoires datés).";
+      };
+      freeboxRetentionDays = lib.mkOption {
+        type = lib.types.int;
+        default = 7;
+        description = "Rétention (jours) des snapshots hot sur la Freebox.";
+      };
+      kdriveRemote = lib.mkOption {
+        type = lib.types.str;
+        default = "kdrive";
+        description = "Nom du remote rclone kDrive (natif Infomaniak).";
+      };
+      kdrivePath = lib.mkOption {
+        type = lib.types.str;
+        default = "Backup/Vault";
+        description = "Chemin sur kDrive (archives cold chiffrées).";
+      };
+      kdriveRetentionHours = lib.mkOption {
+        type = lib.types.int;
+        default = 72;
+        description = "Rétention (heures) des archives cold sur kDrive.";
+      };
+    };
   };
 
   config = {
