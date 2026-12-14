@@ -109,7 +109,7 @@ in
     };
 
     # Sauvegardes Vaultwarden : hot (horaire, incrémental, Freebox SMB)
-    # et cold (quotidien, archive chiffrée, kDrive Infomaniak).
+    # et cold (quotidien, archive chiffrée, kDrive Infomaniak via WebDAV).
     backup = {
       freeboxRemote = lib.mkOption {
         type = lib.types.str;
@@ -129,11 +129,11 @@ in
       kdriveRemote = lib.mkOption {
         type = lib.types.str;
         default = "kdrive";
-        description = "Nom du remote rclone kDrive (natif Infomaniak).";
+        description = "Nom du remote rclone kDrive (via WebDAV).";
       };
       kdrivePath = lib.mkOption {
         type = lib.types.str;
-        default = "Backup/Vault";
+        default = "Mon dossier/Backup/Vault";
         description = "Chemin sur kDrive (archives cold chiffrées).";
       };
       kdriveRetentionHours = lib.mkOption {
