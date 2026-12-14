@@ -118,7 +118,7 @@ in
       };
       freeboxPath = lib.mkOption {
         type = lib.types.str;
-        default = "vaultwarden/hot";
+        default = "Files/vaultwarden/hot";
         description = "Chemin de base sur le share Freebox (répertoires datés).";
       };
       freeboxRetentionDays = lib.mkOption {
