@@ -159,7 +159,7 @@ in
   # Hot (horaire) : snapshot SQLite sans arrêt + push Freebox SMB.
   systemd.services.nixlab-backup-hot = {
     description = "Sauvegarde hot Vaultwarden + push Freebox (horaire)";
-    path = [ pkgs.bash pkgs.rclone pkgs.sqlite pkgs.incus pkgs.coreutils pkgs.findutils pkgs.gnutar ];
+    path = [ pkgs.bash pkgs.nix pkgs.rclone pkgs.sqlite pkgs.incus pkgs.coreutils pkgs.findutils pkgs.gnutar ];
     serviceConfig = {
       Type = "oneshot";
       ExecStart = "/home/admin/nixlab/scripts/backup-hot.sh";
@@ -177,7 +177,7 @@ in
   # Cold (quotidien 03:00) : archive chiffrée + push kDrive.
   systemd.services.nixlab-backup-cold = {
     description = "Sauvegarde cold Vaultwarden + push kDrive (quotidien)";
-    path = [ pkgs.bash pkgs.rclone pkgs.sqlite pkgs.incus pkgs.coreutils pkgs.findutils pkgs.gnutar pkgs.age pkgs.sops pkgs.jq ];
+    path = [ pkgs.bash pkgs.nix pkgs.rclone pkgs.sqlite pkgs.incus pkgs.coreutils pkgs.findutils pkgs.gnutar pkgs.age pkgs.sops pkgs.jq ];
     serviceConfig = {
       Type = "oneshot";
       ExecStart = [
