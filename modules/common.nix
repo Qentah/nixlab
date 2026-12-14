@@ -133,7 +133,7 @@ in
       };
       kdrivePath = lib.mkOption {
         type = lib.types.str;
-        default = "Mon dossier/Backup/Vault";
+        default = "Backup/Vault";
         description = "Chemin sur kDrive (archives cold chiffrées).";
       };
       kdriveRetentionHours = lib.mkOption {
