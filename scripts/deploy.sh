@@ -53,7 +53,7 @@ step_host() {
   # Jamais dans le store Nix ; fichier non suivi distribué à l'exécution.
   if [ -f "$REPO_DIR/secrets/rclone.conf" ]; then
     sudo mkdir -p /etc/nixlab
-    sudo install -m 0600 "$REPO_DIR/secrets/rclone.conf" /etc/nixlab/rclone.conf
+    sudo install -m 0640 -g wheel "$REPO_DIR/secrets/rclone.conf" /etc/nixlab/rclone.conf
     log "config rclone distribuée (/etc/nixlab/rclone.conf)"
   else
     log "WARN : secrets/rclone.conf absent — les backups distants échoueront"
