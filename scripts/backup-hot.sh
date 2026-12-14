@@ -49,6 +49,10 @@ done
 if incus exec "$VAULT_INSTANCE" -- test -f /var/lib/vaultwarden/config.json 2>/dev/null; then
   incus file pull "$VAULT_INSTANCE/var/lib/vaultwarden/config.json" "$STAGING/config.json"
 fi
+# Clé RSA (indispensable pour la restauration)
+if incus exec "$VAULT_INSTANCE" -- test -f /var/lib/vaultwarden/rsa_key.pem 2>/dev/null; then
+  incus file pull "$VAULT_INSTANCE/var/lib/vaultwarden/rsa_key.pem" "$STAGING/rsa_key.pem"
+fi
 
 log "push rclone vers $REMOTE_DIR …"
 rclone --config "$RCLONE_CONF" copy "$STAGING" "$REMOTE_DIR" \
