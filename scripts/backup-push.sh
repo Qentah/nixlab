@@ -31,14 +31,19 @@ require_cmd rclone
 RCLONE_CONF="${RCLONE_CONF:-/etc/nixlab/rclone.conf}"
 [ -f "$RCLONE_CONF" ] || die "rclone.conf absent : $RCLONE_CONF"
 
+# S'assurer que le répertoire source existe (évite un échec silencieux).
+mkdir -p "$BACKUP_DIR"
+
 log "push des archives vers $REMOTE:$PPATH …"
 rclone --config "$RCLONE_CONF" copy "$BACKUP_DIR" "$REMOTE:$PPATH" \
-  --include "vaultwarden-*.tar.age" --transfers 1 --checkers 2
+  --include "vaultwarden-*.tar.age" --transfers 1 --checkers 2 \
+  --stats 5s --progress
 
 if [ "$CLEANUP" = 1 ]; then
   log "rétention ${BACKUP_KDRIVE_RETENTION_HOURS}h sur $REMOTE:$PPATH …"
   rclone --config "$RCLONE_CONF" delete "$REMOTE:$PPATH" \
-    --include "vaultwarden-*.tar.age" --min-age "${BACKUP_KDRIVE_RETENTION_HOURS}h"
+    --include "vaultwarden-*.tar.age" --min-age "${BACKUP_KDRIVE_RETENTION_HOURS}h" \
+    --stats 5s
 fi
 
 log "push $DEST terminé."

@@ -56,10 +56,10 @@ fi
 
 log "push rclone vers $REMOTE_DIR …"
 rclone --config "$RCLONE_CONF" copy "$STAGING" "$REMOTE_DIR" \
-  --transfers 4 --checkers 8
+  --transfers 4 --checkers 8 --stats 5s --progress
 
 log "rétention : suppression des snapshots plus vieux que ${BACKUP_FREEBOX_RETENTION_DAYS} jours…"
 rclone --config "$RCLONE_CONF" delete "${BACKUP_FREEBOX_REMOTE}:${BACKUP_FREEBOX_PATH}" \
-  --min-age "${BACKUP_FREEBOX_RETENTION_DAYS}d" --rmdirs 2>/dev/null || true
+  --min-age "${BACKUP_FREEBOX_RETENTION_DAYS}d" --rmdirs --stats 5s 2>/dev/null || true
 
 log "sauvegarde hot terminée : $REMOTE_DIR"

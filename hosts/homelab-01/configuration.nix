@@ -163,6 +163,7 @@ in
     serviceConfig = {
       Type = "oneshot";
       Environment = "HOME=/home/admin";
+      TimeoutStartSec = "30min";
       ExecStart = "/home/admin/nixlab/scripts/backup-hot.sh";
     };
   };
@@ -182,6 +183,7 @@ in
     serviceConfig = {
       Type = "oneshot";
       Environment = "HOME=/home/admin";
+      TimeoutStartSec = "60min";
       ExecStart = [
         "/home/admin/nixlab/scripts/backup.sh"
         "/home/admin/nixlab/scripts/backup-push.sh kdrive"
