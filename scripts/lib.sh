@@ -47,7 +47,10 @@ incus_instance_ip() { # incus_instance_ip <nom>
 # VOL_PARENT (répertoire du volume lui-même) et VOLPATH (répertoire parent où
 # poser l archive de backup). Meurt si le volume est introuvable.
 volume_path() {
-  VOL_PARENT="$(sudo find /var/lib/incus/storage-pools -maxdepth 4 -type d -name "$VOLUME_NAME" 2>/dev/null | head -1)"
+  # Les volumes custom Incus sont stockés sous custom/<pool>_<volume>
+  # (ex. custom/default_nixlab-vaultwarden) : on cherche donc un répertoire
+  # dont le nom se termine par le nom du volume, dans un dossier custom/.
+  VOL_PARENT="$(sudo find /var/lib/incus/storage-pools -path '*/custom/*' -type d -name "*${VOLUME_NAME}" 2>/dev/null | head -1)"
   [ -n "$VOL_PARENT" ] || die "volume $VOLUME_NAME introuvable dans les storage-pools"
   VOLPATH="$(dirname "$VOL_PARENT")"
 }
