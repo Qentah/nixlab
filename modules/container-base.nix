@@ -58,6 +58,7 @@ in
     curl
     jq
     age
+    sqlite
   ];
 
   system.stateVersion = "26.11";
