@@ -16,7 +16,6 @@ LOG_PREFIX="backup-hot"
 
 require_cmd incus
 require_cmd rclone
-require_cmd rsync
 require_cmd sqlite3
 
 RCLONE_CONF="${RCLONE_CONF:-/etc/nixlab/rclone.conf}"
