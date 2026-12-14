@@ -44,7 +44,7 @@ sudo rm -rf "${VOLPATH:?}/$(basename "$VOL_PARENT")"
 
 log "extraction de l'archive dans le volume…"
 age --decrypt -i "$AGE_KEYFILE" "$ARCHIVE" \
-  | ( cd "$VOLPATH" && sudo tar -xf - )
+  | sudo tar -C "$VOLPATH" -xf -
 
 log "redémarrage de $VAULT_INSTANCE…"
 incus start "$VAULT_INSTANCE"

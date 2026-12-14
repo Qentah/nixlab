@@ -39,7 +39,7 @@ TS="$(date +%Y%m%d-%H%M%S)"
 ARCHIVE="$BACKUP_DIR/vaultwarden-$TS.tar.age"
 
 log "archive + chiffrement (age)…"
-( cd "$VOLPATH" && sudo tar -cf - "$(basename "$VOL_PARENT")" ) \
+sudo tar -C "$VOLPATH" -cf - "$(basename "$VOL_PARENT")" \
   | age --encrypt -r "$AGE_PUB" > "$ARCHIVE"
 
 log "redémarrage de $VAULT_INSTANCE…"
