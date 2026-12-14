@@ -162,6 +162,8 @@ in
     path = [ pkgs.bash pkgs.nix pkgs.rclone pkgs.sqlite pkgs.incus pkgs.coreutils pkgs.findutils pkgs.gnutar ];
     serviceConfig = {
       Type = "oneshot";
+      User = "admin";
+      Environment = "HOME=/home/admin";
       ExecStart = "/home/admin/nixlab/scripts/backup-hot.sh";
     };
   };
@@ -180,6 +182,8 @@ in
     path = [ pkgs.bash pkgs.nix pkgs.rclone pkgs.sqlite pkgs.incus pkgs.coreutils pkgs.findutils pkgs.gnutar pkgs.age pkgs.sops pkgs.jq ];
     serviceConfig = {
       Type = "oneshot";
+      User = "admin";
+      Environment = "HOME=/home/admin";
       ExecStart = [
         "/home/admin/nixlab/scripts/backup.sh"
         "/home/admin/nixlab/scripts/backup-push.sh kdrive"
