@@ -178,8 +178,10 @@ in
     description = "Sauvegarde cold Vaultwarden + push kDrive (quotidien)";
     serviceConfig = {
       Type = "oneshot";
-      ExecStart = "/home/admin/nixlab/scripts/backup.sh";
-      ExecStart = "/home/admin/nixlab/scripts/backup-push.sh kdrive";
+      ExecStart = [
+        "/home/admin/nixlab/scripts/backup.sh"
+        "/home/admin/nixlab/scripts/backup-push.sh kdrive"
+      ];
     };
   };
   systemd.timers.nixlab-backup-cold = {
