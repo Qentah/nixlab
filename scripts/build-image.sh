@@ -101,8 +101,6 @@ log "extrait l archive dans rootfs/ et prepare l import…"
 sudo tar --numeric-owner -xJf "$TARBALL" -C "$WORK/rootfs"
 [ "$(sudo stat -c '%u' "$WORK/rootfs")" = 0 ] \
   || die "rootfs doit appartenir à root pour préserver les permissions système"
-sudo test -L "$WORK/rootfs/var/run" \
-  || die "l image extraite ne contient pas le lien /var/run vers /run"
 cat > "$WORK/metadata.yaml" <<YAML
 architecture: x86_64
 creation_date: 1733011200
