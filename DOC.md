@@ -38,7 +38,7 @@ Le flake injecte dans les deux configurations de conteneur `modules/common.nix`,
 
 [hosts/homelab-01/configuration.nix](./hosts/homelab-01/configuration.nix) importe la configuration matérielle générée, le réseau et Incus. Il configure le compte `admin`, Nix Flakes, OpenSSH, le pare-feu, NAT, les paquets d’exploitation et Caddy. Le fichier [hosts/homelab-01/hardware-configuration.nix](./hosts/homelab-01/hardware-configuration.nix) est généré : ne pas le modifier manuellement.
 
-[hosts/homelab-01/networking.nix](./hosts/homelab-01/networking.nix) configure l’interface hôte `ens18`, l’adresse LAN issue de `nixlab.network.hostLanIp`, la passerelle `10.64.1.254` et le DNS. L’interface et la passerelle sont spécifiques à l’installation : confirmer ces valeurs avant d’appliquer la configuration sur une autre machine.
+[hosts/homelab-01/networking.nix](./hosts/homelab-01/networking.nix) active NetworkManager pour recevoir par DHCP l’adresse de `ens18`, la passerelle et les DNS. `NIXLAB_SSH_HOST` dans `.ssh/connections.conf` doit correspondre à une réservation DHCP et sert seulement d’adresse d’écoute à Caddy et de cible aux vérifications. Le déploiement transmet cette valeur via l’environnement et évalue Nix en mode impur.
 
 [hosts/homelab-01/incus.nix](./hosts/homelab-01/incus.nix) active Incus et utilise un preseed pour déclarer le bridge, le pool de stockage et le profil `default`. Le bridge utilise le NAT Incus ; le pool est de type `dir`, sous `/var/lib/incus/storage-pools/default`. L’interface HTTPS Incus écoute sur le loopback (`127.0.0.1:8443`) et est publiée par Caddy, pas directement sur le LAN.
 
@@ -54,9 +54,9 @@ Le module nixpkgs Incus guest-agent n’est pas chargé dans LXC. Son initialisa
 
 ## 3. Réseau, accès et TLS
 
-Les valeurs par défaut du namespace `nixlab.*` comprennent le bridge `incusbr0`, le sous-réseau `10.20.10.0/24`, sa passerelle `10.20.10.1`, l’adresse `10.20.10.20` de `vault-01`, l’adresse LAN `10.64.1.202` de l’hôte, le domaine `lab.qenta.fr`, le port interne Vaultwarden `8222` et l’interface Incus sur `8443`.
+Les valeurs du namespace `nixlab.*` comprennent le bridge `incusbr0`, le sous-réseau `10.20.10.0/24`, sa passerelle `10.20.10.1`, l’adresse `10.20.10.20` de `vault-01`, l’adresse LAN de l’hôte fournie par `NIXLAB_SSH_HOST` dans `.ssh/connections.conf` (obtenue par DHCP), le domaine `lab.qenta.fr`, le port interne Vaultwarden `8222` et l’interface Incus sur `8443`.
 
-Le pare-feu hôte autorise SSH `22`, HTTP `80`, HTTPS `443` et le port public Incus `8443`. Le bridge Incus est de confiance. Caddy écoute sur l’adresse LAN, redirige l’HTTP vers HTTPS et relaie :
+Le pare-feu hôte autorise SSH `22`, HTTP `80`, HTTPS `443` et le port public Incus `8443`. Le bridge Incus est de confiance. Caddy écoute sur l’adresse `NIXLAB_SSH_HOST` (qui doit être réservée par DHCP), redirige l’HTTP vers HTTPS et relaie :
 
 - `https://vault.lab.qenta.fr:443` vers `10.20.10.20:8222` ;
 - `https://incus.lab.qenta.fr:8443` vers l’interface Incus sur le loopback hôte `127.0.0.1:8443`.

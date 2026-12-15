@@ -30,6 +30,8 @@ dépôt local. Ce marqueur ignoré par Git indique aux agents que le
 bootstrap Windows et la vérification SSH ont réussi ; il ne signifie pas
 qu'un déploiement NixOS/Incus a été exécuté.
 
+L’adresse de connexion `NIXLAB_SSH_HOST` doit correspondre à une réservation DHCP de l’hôte. L’interface, la passerelle et les DNS restent obtenus par DHCP ; cette adresse sert seulement à l’écoute de Caddy et aux vérifications du déploiement.
+
 Depuis PowerShell, lancer une première fois :
 
 ```powershell

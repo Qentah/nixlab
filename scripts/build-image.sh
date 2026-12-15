@@ -28,6 +28,8 @@ LOG_PREFIX="build-image"
 
 require_cmd nix
 require_cmd incus
+require_cmd jq
+require_cmd sha256sum
 require_cmd tar
 
 [ -r "$NIXLAB_AUTHORIZED_KEYS_FILE" ] || die "fichier de clés publiques absent : lancer scripts/bootstrap-host.sh après scripts/provision-ssh.sh"
@@ -74,26 +76,34 @@ mkdir -p "$WORK/rootfs" "$WORK/templates"
 
 log "extrait l archive dans rootfs/ et prepare l import…"
 tar -xJf "$TARBALL" -C "$WORK/rootfs"
-cat > "$WORK/metadata.yaml" <<'YAML'
+TARBALL_SHA256="$(sha256sum "$TARBALL" | cut -d' ' -f1)"
+cat > "$WORK/metadata.yaml" <<YAML
 architecture: x86_64
 creation_date: 1733011200
 properties:
   description: "Image NixOS de base du lab NixLab (container nixlab-base)"
   "os": "NixOS"
+  "nixlab.tarball-sha256": "$TARBALL_SHA256"
 YAML
 
-# --- Suppression de l ancien alias puis import ---
+# --- Réutilisation de l image identique, sinon remplacement de l alias ---
 # NOTE : l import depuis un REPERTOIRE exige root côté Incus (contrôle euid
 # interne, pas contournable par un groupe d'administration) : d'où le sudo.
 # L'import en lecture seule (list) reste en utilisateur courant.
-if incus image list --format csv 2>/dev/null | grep -q "^$IMAGE_ALIAS,"; then
-  log "suppression de l ancien alias $IMAGE_ALIAS…"
-  FINGERPRINT=$(incus image list --format csv "$IMAGE_ALIAS" | head -1 | cut -d, -f1)
-  sudo incus image delete "$FINGERPRINT"
-fi
+IMAGE_METADATA="$(incus image info "$IMAGE_ALIAS" --format json 2>/dev/null || true)"
+IMAGE_FINGERPRINT="$(printf '%s' "$IMAGE_METADATA" | jq -r '.fingerprint // empty' 2>/dev/null || true)"
+IMAGE_TARBALL_SHA256="$(printf '%s' "$IMAGE_METADATA" | jq -r '.properties["nixlab.tarball-sha256"] // empty' 2>/dev/null || true)"
+if [ -n "$IMAGE_FINGERPRINT" ] && [ "$IMAGE_TARBALL_SHA256" = "$TARBALL_SHA256" ]; then
+  log "l image $IMAGE_ALIAS est déjà identique (SHA-256 $IMAGE_TARBALL_SHA256) : import ignoré"
+else
+  if [ -n "$IMAGE_FINGERPRINT" ]; then
+    log "suppression de l ancienne image $IMAGE_ALIAS ($IMAGE_FINGERPRINT)…"
+    sudo incus image delete "$IMAGE_FINGERPRINT"
+  fi
 
-log "import dans Incus (alias $IMAGE_ALIAS)…"
-sudo incus image import "$WORK" --alias "$IMAGE_ALIAS"
+  log "import dans Incus (alias $IMAGE_ALIAS)…"
+  sudo incus image import "$WORK" --alias "$IMAGE_ALIAS"
+fi
 
 log "images disponibles :"
 incus image list

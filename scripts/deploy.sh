@@ -33,11 +33,14 @@ step_host() {
     echo 'experimental-features = nix-command flakes' | sudo tee -a /etc/nix/nix.conf >/dev/null
   fi
 
-  log "nixos-rebuild switch --flake .#homelab-01…"
-  sudo -H -E nixos-rebuild switch --flake "$REPO_DIR#homelab-01"
+  [[ "$NIXLAB_SSH_HOST" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] \
+    || die "NIXLAB_SSH_HOST doit contenir l'adresse IPv4 réservée par DHCP dans .ssh/connections.conf"
+  log "nixos-rebuild switch --flake .#homelab-01 (réseau par DHCP)…"
+  sudo env NIXLAB_SSH_HOST="$NIXLAB_SSH_HOST" nixos-rebuild switch --impure --flake "$REPO_DIR#homelab-01"
 
-  log "idempotence : second switch (doit être sans changement)…"
-  sudo -H -E nixos-rebuild switch --flake "$REPO_DIR#homelab-01"
+  if ! ip -4 -o addr show scope global | awk '{split($4, a, "/"); print a[1]}' | grep -Fxq "$NIXLAB_SSH_HOST"; then
+    die "l'adresse $NIXLAB_SSH_HOST n'est pas présente localement après le switch DHCP ; vérifier la réservation DHCP"
+  fi
 
   # Distribution du token Infomaniak (fichier non suivi) vers /etc/nixlab/caddy.env
   # pour services.caddy.environmentFile (challenge DNS-01). Jamais dans le store.
@@ -70,10 +73,16 @@ step_instances() {
     log "volume $VOLUME_NAME déjà présent"
   fi
 
-  create_instance() { # create_instance <nom> <profil>
-    local name="$1"
+  ensure_instance_running() { # ensure_instance_running <nom>
+    local name="$1" status
+    status="$(incus list "$name" --format json | jq -r '.[0].status // empty')"
+    if [ "$status" = "Running" ]; then
+      log "instance $name déjà démarrée"
+      return 0
+    fi
     if incus info "$name" >/dev/null 2>&1; then
-      log "instance $name déjà existante"
+      log "démarrage de l instance existante $name…"
+      incus start "$name"
       return 0
     fi
     log "création de $name depuis $IMAGE_ALIAS…"
@@ -82,25 +91,24 @@ step_instances() {
     # container-base) exécute « nix-store --load-db » au premier boot, ce qui
     # valide la clôture complète. Aucun transfert de NAR n est donc nécessaire.
     incus launch "$IMAGE_ALIAS" "$name"
-    incus start "$name"
   }
 
   # Vaultwarden : données sur volume partagé.
-  create_instance "$VAULT_INSTANCE"
+  ensure_instance_running "$VAULT_INSTANCE"
   wait_instance "$VAULT_INSTANCE"
 
   # --- Volume Vaultwarden monté dans vault-01 ---
   log "montage du volume $VOLUME_NAME dans $VAULT_INSTANCE…"
-  incus stop "$VAULT_INSTANCE" || true
-  sleep 2
   if ! incus config device show "$VAULT_INSTANCE" 2>/dev/null | grep -q '^data:'; then
+    incus stop "$VAULT_INSTANCE"
+    sleep 2
     incus config device add "$VAULT_INSTANCE" data disk \
       "pool=$POOL" source="$VOLUME_NAME" path="/var/lib/vaultwarden"
+    incus start "$VAULT_INSTANCE"
+    wait_instance "$VAULT_INSTANCE"
   else
-    log "device data déjà monté"
+    log "device data déjà monté ; aucun redémarrage nécessaire"
   fi
-  incus start "$VAULT_INSTANCE"
-  wait_instance "$VAULT_INSTANCE"
 
   log "instance créée. IP :"
   log "  $VAULT_INSTANCE = $(require_instance_ip "$VAULT_INSTANCE")"
@@ -257,6 +265,7 @@ step_verify() {
 # /etc/nixlab/vaultwarden.env (EnvironmentFile sans « - » : absence = échec
 # au démarrage).
 step_all() {
+  [ -n "$NIXLAB_SSH_HOST" ] || die "NIXLAB_SSH_HOST est absent de .ssh/connections.conf"
   step_host
   step_image
   step_instances

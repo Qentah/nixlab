@@ -102,9 +102,8 @@ in
     # config ») → aucun certificat n'est émis → le handshake échouait en
     # « tlsv1 alert internal error » (en silence : logFormat = ERROR).
     # Le site porte donc l'IP du hôte (nixlab.network.hostLanIp) : les IP
-    # sont servies via la CA interne (tls internal). Le bloc http:// porte
-    # le même hôte : ses routes (avec hôte) priment sur la redirection
-    # automatique, insérée après → redir 301 explicite et déterministe.
+    # sont servies via la CA interne (tls internal). Les blocs LAN sont liés
+    # à l'adresse réservée par DHCP et transmise via NIXLAB_SSH_HOST.
     # Caddy reconstruit avec le plugin DNS Infomaniak pour le challenge DNS-01.
     # Le hash est dérivé au premier build (nix affiche le hash attendu en cas
     # de mismatch) ; lib.fakeHash déclenche ce calcul.
@@ -118,23 +117,26 @@ in
 
     globalConfig = "skip_install_trust";
     extraConfig = ''
-      http://${cfg.network.hostLanIp} {
-        redir https://vault.${baseDomain}:${toString cfg.vaultPublicPort}{uri} permanent
-      }
-      ${cfg.network.hostLanIp}:${toString cfg.vaultPublicPort} {
-        tls internal
-        reverse_proxy ${cfg.network.vaultIp}:${toString cfg.vaultwardenPort}
-      }
+      ${lib.optionalString (cfg.network.hostLanIp != "") ''
+        http://${cfg.network.hostLanIp} {
+          redir https://vault.${baseDomain}:${toString cfg.vaultPublicPort}{uri} permanent
+        }
+        ${cfg.network.hostLanIp}:${toString cfg.vaultPublicPort} {
+          tls internal
+          reverse_proxy ${cfg.network.vaultIp}:${toString cfg.vaultwardenPort}
+        }
+      ''}
       vault.${baseDomain}:${toString cfg.vaultPublicPort} {
+        ${lib.optionalString (cfg.network.hostLanIp != "") "bind ${cfg.network.hostLanIp}"}
         tls {
           dns infomaniak {$INFOMANIAK_API_TOKEN}
         }
         reverse_proxy ${cfg.network.vaultIp}:${toString cfg.vaultwardenPort}
       }
       incus.${baseDomain}:${toString cfg.incusPublicPort} {
-        # Incus écoute sur le loopback du même port ; la liaison à l'IP LAN
-        # évite tout conflit entre Caddy et le démon.
-        bind ${cfg.network.hostLanIp}
+        # Incus écoute sur le loopback du même port ; la liaison à l'adresse
+        # reçue par DHCP évite tout conflit entre Caddy et le démon.
+        ${lib.optionalString (cfg.network.hostLanIp != "") "bind ${cfg.network.hostLanIp}"}
         tls {
           dns infomaniak {$INFOMANIAK_API_TOKEN}
         }
