@@ -16,14 +16,31 @@ Se connecter ensuite depuis un poste du réseau :
 ssh admin@<ip-de-la-machine>
 ```
 
-Valeurs par défaut : utilisateur `admin`, mot de passe `admin`, port `22`
-(mot de passe d'amorçage à changer après la première connexion ; passage à
-l'authentification par clé recommandé).
+Valeurs par défaut : utilisateur `admin`, port `22`. Le mot de passe initial
+est saisi uniquement à l'invite lors du bootstrap ; ne pas le stocker dans
+`connections.conf`.
 
-Si l'IP, l'utilisateur ou le mot de passe de votre machine diffèrent de ces
-valeurs, déposer les vôtres dans `.ssh/connections.conf` : ce fichier est
-local et ignoré par Git (copier le gabarit `.ssh/connections.conf.example`
-pour démarrer ; ne jamais committer le fichier rempli).
+Pour initialiser le poste de construction Windows, copier
+`.ssh/connections.conf.example` en `.ssh/connections.conf`, puis renseigner
+l'hôte, l'utilisateur, le port, le chemin du clone distant et l'URL Git. La
+clé dédiée est créée dans `.ssh/` du poste ; ce dossier et le fichier de
+configuration sont ignorés par Git. Ne pas y stocker de mot de passe.
+
+Depuis PowerShell, lancer une première fois :
+
+```powershell
+.\scripts\bootstrap-windows.ps1
+```
+
+Le script ouvre une première connexion SSH interactive (validation de
+l'empreinte et mot de passe si demandé), clone le dépôt sur l'hôte NixLab,
+génère une clé Ed25519 dédiée sur le poste Windows et installe uniquement la
+clé publique dans `~/.ssh/authorized_keys` sur l'hôte. Il configure ensuite
+l'alias SSH `nixlab` et vérifie que l'accès par clé fonctionne sans interaction.
+La clé privée reste sur le poste de construction. Les exécutions suivantes
+utilisent simplement `ssh nixlab` ; les changements se font sur Windows, sont
+poussés vers le dépôt distant, puis récupérés sur NixLab avec `git pull` avant
+validation et mise à jour. Le script ne déploie ni NixOS ni les instances.
 
 ## 1. Mission
 
