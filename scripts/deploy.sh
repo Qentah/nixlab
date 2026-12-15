@@ -10,6 +10,8 @@
 #   verify      : vérifie le bout en bout (positif + négatif)
 #   all         : host + image + instances + secrets + configs + verify
 #
+# Pour les déploiements applicatifs courants, utiliser « configs » directement.
+# « all » est réservé à une installation ou un déploiement complet explicite.
 # Chaque étape est idempotente et peut être rejouée indépendamment.
 set -euo pipefail
 
@@ -289,7 +291,10 @@ Usage : scripts/deploy.sh <étape>
   secrets     génère/distribue les secrets chiffrés
   configs     déploie les toplevels dans les instances
   verify      vérifie le bout en bout (positif + négatif)
-  all         enchaîne toutes les étapes
+  all         enchaîne toutes les étapes (installation / déploiement complet)
+
+Pour un changement applicatif courant, lancer plutôt :
+  scripts/deploy.sh configs
 USAGE
     ;;
 esac

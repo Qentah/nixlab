@@ -339,11 +339,23 @@ d'exposition publique directe du port Vaultwarden.
 Le README doit aboutir à un parcours du type :
 
 ``` bash
-# Sur l'hôte
+# Première installation ou déploiement complet explicitement nécessaire
 nix flake check
-./scripts/build-image.sh
 ./scripts/deploy.sh all
 ```
+
+Pour un changement applicatif courant (par exemple Vaultwarden), utiliser
+uniquement l’étape nécessaire afin d’éviter la préparation de l’hôte et de
+l’image :
+
+``` bash
+./scripts/deploy.sh configs
+```
+
+L’étape `image` compare désormais le SHA-256 du tarball avec l’image Incus
+avant extraction. Si elle est inchangée, elle évite l’extraction complète et
+l’import. `build-image.sh` n’a donc pas besoin d’être lancé séparément avant
+`all`, qui appelle déjà cette étape.
 
 Avant `deploy.sh all`, le token DNS Caddy doit être renseigné dans le fichier
 local ignoré `secrets/caddy.env` sur le poste de construction. Le setup le

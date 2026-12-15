@@ -37,6 +37,8 @@ export NIXLAB_CONTAINER_SSH_PUBLIC_KEY_FILE="$NIXLAB_AUTHORIZED_KEYS_FILE"
 
 cd "$REPO_DIR"
 
+# L archive construite est l identité immuable de l image. La consulter avant
+# toute extraction évite les écritures disque coûteuses si l image est déjà à jour.
 log "évaluation + construction de l image de base (peut prendre plusieurs minutes)…"
 nix build --impure --print-build-logs ".#nixosConfigurations.nixlab-base.config.system.build.tarball"
 
@@ -45,6 +47,21 @@ TARBALL_DIR="$(readlink -f result)"
 TARBALL="$(find "$TARBALL_DIR" -name '*.tar.xz' | head -1)"
 [ -n "$TARBALL" ] || die "aucune archive tar.xz trouvée dans $TARBALL_DIR"
 log "archive construite : $TARBALL"
+TARBALL_SHA256="$(sha256sum "$TARBALL" | cut -d' ' -f1)"
+
+# L'identité de l'archive suffit à décider si le rootfs doit être préparé.
+# On interroge Incus avant l'extraction, qui est l'opération coûteuse.
+IMAGE_METADATA="$(incus image info "$IMAGE_ALIAS" --format json 2>/dev/null || true)"
+IMAGE_FINGERPRINT="$(printf '%s' "$IMAGE_METADATA" | jq -r '.fingerprint // empty' 2>/dev/null || true)"
+IMAGE_TARBALL_SHA256="$(printf '%s' "$IMAGE_METADATA" | jq -r '.properties["nixlab.tarball-sha256"] // empty' 2>/dev/null || true)"
+if [ -n "$IMAGE_FINGERPRINT" ] && [ -n "$IMAGE_TARBALL_SHA256" ]; then
+  if [ "$IMAGE_TARBALL_SHA256" = "$TARBALL_SHA256" ]; then
+    log "l image $IMAGE_ALIAS est déjà identique (SHA-256 $IMAGE_TARBALL_SHA256) : extraction et import ignorés"
+    incus image list
+    log "terminé. Instance à créer ensuite : scripts/deploy.sh instances"
+    exit 0
+  fi
+fi
 
 # L archive embarque le fichier d enregistrement des chemins du store.
 # (lecture directe sans pipe : grep -q ferme tot trop tôt et tar meurt en
@@ -76,7 +93,6 @@ mkdir -p "$WORK/rootfs" "$WORK/templates"
 
 log "extrait l archive dans rootfs/ et prepare l import…"
 tar -xJf "$TARBALL" -C "$WORK/rootfs"
-TARBALL_SHA256="$(sha256sum "$TARBALL" | cut -d' ' -f1)"
 cat > "$WORK/metadata.yaml" <<YAML
 architecture: x86_64
 creation_date: 1733011200
@@ -86,24 +102,17 @@ properties:
   "nixlab.tarball-sha256": "$TARBALL_SHA256"
 YAML
 
-# --- Réutilisation de l image identique, sinon remplacement de l alias ---
+# --- Remplacement de l alias Incus ---
 # NOTE : l import depuis un REPERTOIRE exige root côté Incus (contrôle euid
 # interne, pas contournable par un groupe d'administration) : d'où le sudo.
 # L'import en lecture seule (list) reste en utilisateur courant.
-IMAGE_METADATA="$(incus image info "$IMAGE_ALIAS" --format json 2>/dev/null || true)"
-IMAGE_FINGERPRINT="$(printf '%s' "$IMAGE_METADATA" | jq -r '.fingerprint // empty' 2>/dev/null || true)"
-IMAGE_TARBALL_SHA256="$(printf '%s' "$IMAGE_METADATA" | jq -r '.properties["nixlab.tarball-sha256"] // empty' 2>/dev/null || true)"
-if [ -n "$IMAGE_FINGERPRINT" ] && [ "$IMAGE_TARBALL_SHA256" = "$TARBALL_SHA256" ]; then
-  log "l image $IMAGE_ALIAS est déjà identique (SHA-256 $IMAGE_TARBALL_SHA256) : import ignoré"
-else
-  if [ -n "$IMAGE_FINGERPRINT" ]; then
-    log "suppression de l ancienne image $IMAGE_ALIAS ($IMAGE_FINGERPRINT)…"
-    sudo incus image delete "$IMAGE_FINGERPRINT"
-  fi
-
-  log "import dans Incus (alias $IMAGE_ALIAS)…"
-  sudo incus image import "$WORK" --alias "$IMAGE_ALIAS"
+if [ -n "$IMAGE_FINGERPRINT" ]; then
+  log "suppression de l ancienne image $IMAGE_ALIAS ($IMAGE_FINGERPRINT)…"
+  sudo incus image delete "$IMAGE_FINGERPRINT"
 fi
+
+log "import dans Incus (alias $IMAGE_ALIAS)…"
+sudo incus image import "$WORK" --alias "$IMAGE_ALIAS"
 
 log "images disponibles :"
 incus image list
