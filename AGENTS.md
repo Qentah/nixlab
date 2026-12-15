@@ -10,14 +10,27 @@
 
 ## À faire d’abord
 
-- Pour toute tâche NixLab couverte (NixOS, Incus, Caddy, Vaultwarden, réseau,
-  secrets ou scripts d’exploitation), délègue d’abord à `nixlab-operator` via
-  `runSubagent` avec `agentName: "nixlab-operator"`.
+- Il n’est pas autorisé d’utiliser des sous-agents (subagents) pour accomplir
+  une tâche. Traite chaque demande directement, sans déléguer à un agent
+  spécialisé, même pour les tâches NixLab couvertes (NixOS, Incus, Caddy,
+  Vaultwarden, réseau, secrets ou scripts d’exploitation). Utilise directement
+  les outils à disposition sans te limiter, en choisissant la technique la plus
+  efficace pour chaque situation.
 - Avant de modifier, lis la configuration et le script source concernés. Garde
   chaque modification limitée à une seule préoccupation et ne modifie pas les
   fichiers générés.
 - Pour une opération, respecte le processus SSH ci-dessous ; ne lance aucune
   opération de déploiement sans demande explicite.
+
+## Exécution des commandes
+
+- Chaque commande lancée doit avoir un timeout explicite et un suivi de
+  progression. Ne lance jamais une commande sans délai d’attente défini ni sans
+  moyen de vérifier son avancement (sortie partielle, notification de
+  complétion, ou lecture différée du résultat).
+- Privilégie les commandes courtes et ciblées ; pour les opérations longues,
+  utilise un mode asynchrone avec un timeout adapté et consulte régulièrement
+  la progression plutôt que d’attendre aveuglément.
 
 ## Règles du projet
 
