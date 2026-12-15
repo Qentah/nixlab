@@ -50,7 +50,7 @@ Le module désactive le sandbox uniquement pour l’initialisation du canal Nix 
 
 Le module nixpkgs Incus guest-agent n’est pas chargé dans LXC. Son initialisation attend un périphérique 9p/CD-ROM adapté aux VM. Les opérations requises sur les conteneurs sont fournies par `incusd` côté hôte (`incus exec`, transfert de fichiers, IP et arrêt/redémarrage).
 
-[containers/vaultwarden/configuration.nix](./containers/vaultwarden/configuration.nix) configure Vaultwarden sur `0.0.0.0:8222`, ferme les inscriptions, définit le domaine public, les en-têtes de proxy de confiance, le pare-feu et le réseau statique. Le service charge `/etc/nixlab/vaultwarden.env` pour ses secrets. Des règles tmpfiles créent ce fichier vide avec des permissions restreintes avant le démarrage ; l’étape `secrets` doit y distribuer le token réel avant l’étape `configs`.
+[containers/vaultwarden/configuration.nix](./containers/vaultwarden/configuration.nix) configure Vaultwarden sur `0.0.0.0:8222`, ferme les inscriptions, définit le domaine public, les en-têtes de proxy de confiance, le pare-feu et le réseau statique. Le service charge `/etc/nixlab/vaultwarden.env` pour son secret. Des règles tmpfiles créent ce fichier vide avec des permissions restreintes avant le démarrage ; l’étape `secrets` génère le token sur l’hôte et le distribue avant l’étape `configs`.
 
 ## 3. Réseau, accès et TLS
 
@@ -69,7 +69,7 @@ Le port Vaultwarden `8222` est ouvert dans le pare-feu du conteneur pour le traf
 
 L’étape `instances` crée le volume Incus `nixlab-vaultwarden` dans le pool `default`, puis le monte dans `vault-01` à `/var/lib/vaultwarden`. Le volume survit au cycle de vie du conteneur ; ce n’est pas une sauvegarde.
 
-La clé privée age est attendue par défaut sous `~/.config/sops/age/keys.txt`. `.sops.yaml` porte la clé publique destinataire ; le contenu chiffré `secrets/*.age` est ignoré par Git selon `.gitignore`. `deploy.sh secrets` crée, s’il est absent, un `ADMIN_TOKEN` aléatoire, chiffre le fichier avec SOPS+age, puis le déchiffre temporairement pour le distribuer dans le conteneur en permissions `0600`. Le clair temporaire est supprimé à la fin de l’opération. Le token DNS Caddy doit être provisionné séparément dans `secrets/caddy.env` ; l’étape `host` le copie vers `/etc/nixlab/caddy.env` avec le mode `0600` si le fichier existe. L’absence est signalée comme avertissement, mais Caddy DNS-01 ne pourra alors pas fonctionner correctement.
+`deploy.sh secrets` génère un `ADMIN_TOKEN` aléatoire directement sur l’hôte s’il n’existe pas encore, le conserve dans `~/.config/nixlab/vaultwarden.env` en permissions `0600`, puis le transmet à l’instance via Incus en permissions `0600`. Le token n’est ni écrit dans le dépôt ni incorporé au store Nix. Il reste stable lors des redéploiements ; sa rotation nécessite de remplacer ce fichier et de redéployer le secret. Le token DNS Caddy est fourni séparément depuis le poste de construction dans `secrets/caddy.env` (ignoré par Git), puis transféré par SSH dans `~/.config/nixlab/caddy.env` sur l’hôte ; l’étape `host` l’installe dans `/etc/nixlab/caddy.env` en permissions `0600`. Sans ce fichier sur le poste, le setup s’arrête avant le déploiement complet.
 
 Ne jamais ajouter les fichiers secrets ignorés au dépôt, les afficher dans les journaux ou les incorporer au store Nix. Le fichier `.ssh/connections.conf` contient des paramètres locaux ; ne pas le committer ni révéler ses valeurs.
 
@@ -77,12 +77,12 @@ Ne jamais ajouter les fichiers secrets ignorés au dépôt, les afficher dans le
 
 Chaque script source `scripts/lab.env` relativement à son propre emplacement puis charge `scripts/lib.sh` pour les fonctions partagées. `lab.env` exige Nix et dérive les constantes avec `nix eval --raw --impure --file scripts/facts.nix`. Il charge également `.ssh/connections.conf` si présent. Les variables locales peuvent remplacer les valeurs exportées du flake.
 
-- [scripts/bootstrap-host.sh](./scripts/bootstrap-host.sh) active les fonctionnalités Nix dans la configuration utilisateur et crée au besoin la clé SSH pour les conteneurs ainsi que la clé age. Il ne clone pas le dépôt et ne déploie rien.
+- [scripts/bootstrap-host.sh](./scripts/bootstrap-host.sh) active les fonctionnalités Nix dans la configuration utilisateur et crée au besoin la clé SSH pour les conteneurs. Il ne clone pas le dépôt et ne déploie rien.
 - [scripts/build-image.sh](./scripts/build-image.sh) construit le tarball NixOS, extrait l’archive dans un dossier `rootfs/`, prépare les métadonnées et importe l’image dans Incus sous l’alias configuré. Incus attend un répertoire extrait `rootfs/`, pas un fichier nommé `rootfs`.
-- [scripts/deploy.sh](./scripts/deploy.sh) implémente les étapes `host`, `image`, `instances`, `secrets`, `configs`, `verify` et `all`. `all` exécute exactement `host → image → instances → secrets → configs → verify`.
-- [scripts/lib.sh](./scripts/lib.sh) centralise journalisation, vérifications de commandes, attente de démarrage, résolution d’adresse IP Incus et lecture de clé publique age.
+- [scripts/deploy.sh](./scripts/deploy.sh) implémente les étapes `host`, `image`, `instances`, `secrets`, `configs`, `verify` et `all`. `all` exécute exactement `host → image → instances → secrets → configs → verify`. L’étape `secrets` génère localement le token Vaultwarden si nécessaire et le copie vers l’instance.
+- [scripts/lib.sh](./scripts/lib.sh) centralise journalisation, vérifications de commandes, attente de démarrage et résolution d’adresse IP Incus.
 
-`configs` construit localement le toplevel `vault-01`, copie sa clôture par SSH vers l’IP Incus, puis active `switch-to-configuration` avec `incus exec`. L’étape requiert les clés SSH configurées et le secret doit avoir été distribué auparavant.
+`configs` construit localement le toplevel `vault-01`, copie sa clôture par SSH vers l’IP Incus, puis active `switch-to-configuration` avec `incus exec`. L’étape requiert les clés SSH configurées et le secret généré sur l’hôte doit avoir été distribué auparavant.
 
 ## 6. Arborescence et responsabilités
 
@@ -104,7 +104,6 @@ scripts/bootstrap-host.sh          Préparation des clés et de Nix
 scripts/build-image.sh             Construction/import de l’image Incus
 scripts/deploy.sh                  Orchestration des étapes d’exploitation
 secrets/caddy.env.example          Exemple sans secret du token Caddy
-.sops.yaml                         Destinataire age public de SOPS
 .ssh/connections.conf.example      Modèle de paramètres SSH locaux
 ```
 

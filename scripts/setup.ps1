@@ -85,7 +85,7 @@ try {
     $plan = @'
 Cette opération va :
   1. configurer et vérifier l'accès SSH Windows ;
-  2. transférer la clé publique opérateur et le secret Caddy vers le clone distant ;
+  2. transférer la clé publique opérateur et le secret Caddy vers des emplacements privés hors du clone ;
   3. vérifier et mettre à jour le clone distant sans écraser ses changements ;
   4. exécuter bootstrap-host.sh puis deploy.sh all (modifications NixOS/Incus).
 Le dépôt local doit être propre, publié et synchronisé. Aucun secret ne sera affiché.
@@ -150,16 +150,16 @@ Le dépôt local doit être propre, publié et synchronisé. Aucun secret ne ser
     Invoke-Native -Executable $ssh -Arguments (@($sshBase) + @($target, $remoteCommand)) -Failure 'Échec de la vérification et mise à jour du clone distant'
 
     $createStage = "set -eu; umask 077; mkdir -p ~/$stageDir; chmod 700 ~/$stageDir"
+    $cleanupRemote = "rm -f ~/$stageConfig ~/$stagePublicKey ~/$stageCaddy; rmdir ~/$stageDir 2>/dev/null || true"
     Invoke-Native -Executable $ssh -Arguments (@($sshBase) + @($target, $createStage)) -Failure 'Échec de la création du répertoire temporaire distant'
     try {
         Invoke-Native -Executable $scp -Arguments (@($scpBase) + @($connectionsPath, "${target}:$stageConfig")) -Failure 'Échec du transfert de la configuration SSH'
         Invoke-Native -Executable $scp -Arguments (@($scpBase) + @($publicKey, "${target}:$stagePublicKey")) -Failure 'Échec du transfert de la clé publique opérateur'
         Invoke-Native -Executable $scp -Arguments (@($scpBase) + @($caddyEnvPath, "${target}:$stageCaddy")) -Failure 'Échec du transfert du secret Caddy'
 
-        $prepareRemote = "set -eu; mkdir -p $remoteRepoQ/.ssh `$(dirname $operatorKeyQ) $remoteRepoQ/secrets; chmod 700 $remoteRepoQ/.ssh; install -m 600 ~/$stageConfig $remoteRepoQ/.ssh/connections.conf; install -m 644 ~/$stagePublicKey $operatorKeyQ; install -m 600 ~/$stageCaddy $remoteRepoQ/secrets/caddy.env; rm -rf ~/$stageDir"
+        $prepareRemote = "set -eu; umask 077; mkdir -p $remoteRepoQ/.ssh `$(dirname $operatorKeyQ) ~/.config/nixlab; chmod 700 $remoteRepoQ/.ssh ~/.config/nixlab; install -m 600 ~/$stageConfig $remoteRepoQ/.ssh/connections.conf; install -m 644 ~/$stagePublicKey $operatorKeyQ; install -m 600 ~/$stageCaddy ~/.config/nixlab/caddy.env; rm -f ~/$stageConfig ~/$stagePublicKey ~/$stageCaddy; rmdir ~/$stageDir"
         Invoke-Native -Executable $ssh -Arguments (@($sshBase) + @($target, $prepareRemote)) -Failure 'Échec de la préparation des fichiers distants'
     } finally {
-        $cleanupRemote = "rm -rf ~/$stageDir"
         & $ssh @($sshBase + @($target, $cleanupRemote)) 2>$null
     }
 

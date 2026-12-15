@@ -7,7 +7,7 @@
 # Liens de build Nix (résultats locaux des constructions de flakes)
 result
 
-# Secrets chiffrés SOPS+age (chiffrés, mais hors du repo : générés côté hôte)
+# Artefacts secrets locaux, y compris les anciens fichiers chiffrés.
 secrets/*.age
 secrets/*.age.*
 
@@ -15,7 +15,6 @@ secrets/*.age.*
 # Gabarit suivi : secrets/caddy.env.example
 secrets/*.env
 secrets/*.token
-
 secrets/*.conf
 
 # Cache de construction d'images Incus

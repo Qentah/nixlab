@@ -1,6 +1,6 @@
-# Helpers partagés des scripts d'exploitation NixLab. À sourcer APRÈS lab.env
-# (qui fournit AGE_KEYFILE, etc.). Une sonde, un correctif :
-# tous les scripts en bénéficient (localité). Voir GLOSSARY.md.
+# Helpers partagés des scripts d'exploitation NixLab. À sourcer APRÈS lab.env.
+# Une sonde, un correctif : tous les scripts en bénéficient (localité).
+# Voir GLOSSARY.md.
 
 log() { printf '[%s] %s\n' "${LOG_PREFIX:-nixlab}" "$*"; }
 log_warn() { printf '[%s] AVERTISSEMENT : %s\n' "${LOG_PREFIX:-nixlab}" "$*" >&2; }
@@ -49,10 +49,4 @@ require_instance_ip() { # require_instance_ip <nom>
   ip="$(incus_instance_ip "$name")"
   [ -n "$ip" ] || die "pas d'adresse IPv4 globale pour $name — instance démarrée ?"
   printf '%s\n' "$ip"
-}
-
-# Clé publique age (ligne « # public key: … » du fichier de clé). Affiche
-# simplement la valeur (vide si absente) ; l appelant décide de mourir ou non.
-age_pub() { # age_pub
-  sed -n 's/^# public key: //p' "$AGE_KEYFILE" 2>/dev/null | head -1
 }

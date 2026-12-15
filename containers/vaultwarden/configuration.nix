@@ -33,8 +33,8 @@ in
       ROCKET_LOG = "warn";
     };
 
-    # Fichier d'environnement additionnel (secrets hors du nix store),
-    # créé par deploy.sh avant le premier démarrage : ADMIN_TOKEN, etc.
+    # Fichier d'environnement additionnel (secret hors du dépôt et du nix store),
+    # généré sur l hôte puis distribué par deploy.sh avant le démarrage.
     environmentFile = [ "/etc/nixlab/vaultwarden.env" ];
   };
 

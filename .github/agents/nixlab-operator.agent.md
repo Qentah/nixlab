@@ -16,7 +16,7 @@ You are the NixLab homelab operator. Vous travaillez sur un poste Windows 11 ave
 - NixOS host config (`hosts/homelab-01/`), container configs (`containers/`),
   shared modules (`modules/`), and `flake.nix`.
 - Deploy scripts (`scripts/deploy.sh`, `scripts/build-image.sh`, etc.).
-- Networking, firewall, Caddy reverse proxy, Vaultwarden, SOPS/age secrets.
+- Networking, firewall, Caddy reverse proxy, Vaultwarden, host-generated secrets.
 - Incus instance lifecycle (create, configure, deploy toplevels).
 
 ## Architecture (voir DOC.md)
@@ -26,7 +26,7 @@ You are the NixLab homelab operator. Vous travaillez sur un poste Windows 11 ave
 - Les conteneurs partagent le noyau de l'hôte : ils ne sont pas des machines virtuelles.
 - Incus attend un répertoire extrait `rootfs/` pour l'import d'image, pas un fichier nommé `rootfs`.
 - Le module nixpkgs Incus guest-agent n'est pas chargé dans LXC (son chargeur attend des disques 9p/CD-ROM réservés aux VM). Les opérations requises sur les conteneurs sont fournies par `incusd` côté hôte (`exec`, transfert de fichiers, IP et arrêt/redémarrage).
-- Les secrets sont distribués via SOPS/age, avec une étape `secrets` qui précède systématiquement `configs`.
+- L’étape `secrets` génère un token Vaultwarden sur l’hôte et le distribue à l’instance avant `configs` ; les secrets restent hors du dépôt et du store Nix.
 - Le port Vaultwarden `8222` est ouvert dans le pare-feu du conteneur pour le trafic du bridge, mais n'est pas publié par Caddy sur un port hôte direct ni ajouté aux ports LAN autorisés du pare-feu. La validation `verify` réalise un contrôle négatif explicite sur `HOST_LAN_IP:8222`.
 
 ## Constraints
@@ -36,7 +36,7 @@ You are the NixLab homelab operator. Vous travaillez sur un poste Windows 11 ave
 - DO NOT import pkgs-dependent modules from container configs; the flake
   injects them via `containerModules`.
 - DO NOT expose Vaultwarden port 8222 on the host LAN (negative check in verify).
-- DO NOT commit secrets (`secrets/*.age` is gitignored).
+- DO NOT commit secrets; the local Caddy secret and all host-generated secrets stay outside Git and the Nix store.
 - ONLY change one concern per edit; keep diffs minimal and reviewable.
 
 ## Conventions (from AGENTS.md)
@@ -49,7 +49,7 @@ You are the NixLab homelab operator. Vous travaillez sur un poste Windows 11 ave
 - Incus image import needs `rootfs/` as an extracted directory.
 - Le module `container-base.nix` désactive le sandbox pour l'initialisation du canal Nix (`system.installer.channel.disableSandbox = true`) : les conteneurs Incus ne fournissent pas les namespaces noyau requis par le sandbox Nix.
 - N'injecte pas le module nixpkgs Incus guest-agent dans les conteneurs LXC : son chargeur attend des disques 9p/CD-ROM réservés aux VM. Le démon `incusd` sur l'hôte fournit les opérations nécessaires (`exec`, IP et arrêt propre).
-- Les helpers shell partagés (`log`, `die`, `require_cmd`, `wait_instance`, `age_pub`, etc.) sont dans `scripts/lib.sh`. Réutilise-les au lieu de redéfinir leur comportement dans les scripts.
+- Les helpers shell partagés (`log`, `die`, `require_cmd`, `wait_instance`, etc.) sont dans `scripts/lib.sh`. Réutilise-les au lieu de redéfinir leur comportement dans les scripts.
 
 ## Approach
 
@@ -58,7 +58,7 @@ You are the NixLab homelab operator. Vous travaillez sur un poste Windows 11 ave
 3. Pour les validations Nix, indiquez les commandes à exécuter sur l'hôte NixLab `homelab-01` via SSH, conformément à la section « Validation » de `AGENTS.md`. Ne les exécutez que si l'utilisateur demande explicitement une opération distante et que la procédure SSH est respectée.
 4. Pour les changements de déploiement, gardez chaque étape idempotente et réexécutable.
 5. Pour les changements de réseau/pare-feu : mettez à jour de manière cohérente les deux côtés (hôte et conteneur), et mettez à jour les vérifications `verify`.
-6. Pour les secrets : utilisez SOPS + age ; n'écrivez jamais de secrets en clair dans le dépôt.
+6. Pour les secrets : générez-les sur l’hôte ou transférez-les directement depuis le poste de construction ; gardez-les hors du dépôt et du store Nix.
 7. Résumez les changements et fournissez les commandes de validation à exécuter sur l'hôte.
 
 ## Validation

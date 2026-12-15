@@ -5,7 +5,7 @@
 #   host        : nixos-rebuild switch de la configuration hôte (homelab-01)
 #   image       : voir scripts/build-image.sh
 #   instances   : crée le volume/instance vault-01 depuis l image
-#   secrets     : génère/distribue les secrets chiffrés (vaultwarden.env)
+#   secrets     : génère sur l hôte et distribue le secret Vaultwarden
 #   configs     : déploie le toplevel vault-01 dans l instance
 #   verify      : vérifie le bout en bout (positif + négatif)
 #   all         : host + image + instances + secrets + configs + verify
@@ -35,21 +35,24 @@ step_host() {
 
   [[ "$NIXLAB_SSH_HOST" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] \
     || die "NIXLAB_SSH_HOST doit contenir l'adresse IPv4 réservée par DHCP dans .ssh/connections.conf"
+
+  # Installer le secret avant le switch : le redémarrage de Caddy pendant
+  # l activation NixOS doit déjà pouvoir lire son EnvironmentFile.
+  if [ -s "$HOME/.config/nixlab/caddy.env" ]; then
+    sudo install -d -m 0700 /etc/nixlab
+    sudo install -m 0600 "$HOME/.config/nixlab/caddy.env" /etc/nixlab/caddy.env
+    log "secret DNS Caddy installé (/etc/nixlab/caddy.env)"
+  elif sudo test -s /etc/nixlab/caddy.env; then
+    log "secret DNS Caddy déjà présent (/etc/nixlab/caddy.env)"
+  else
+    die "secret DNS Caddy absent : renseigner secrets/caddy.env sur le poste de construction et relancer setup.ps1"
+  fi
+
   log "nixos-rebuild switch --flake .#homelab-01 (réseau par DHCP)…"
   sudo env NIXLAB_SSH_HOST="$NIXLAB_SSH_HOST" nixos-rebuild switch --impure --flake "$REPO_DIR#homelab-01"
 
   if ! ip -4 -o addr show scope global | awk '{split($4, a, "/"); print a[1]}' | grep -Fxq "$NIXLAB_SSH_HOST"; then
     die "l'adresse $NIXLAB_SSH_HOST n'est pas présente localement après le switch DHCP ; vérifier la réservation DHCP"
-  fi
-
-  # Distribution du token Infomaniak (fichier non suivi) vers /etc/nixlab/caddy.env
-  # pour services.caddy.environmentFile (challenge DNS-01). Jamais dans le store.
-  if [ -f "$REPO_DIR/secrets/caddy.env" ]; then
-    sudo mkdir -p /etc/nixlab
-    sudo install -m 0600 "$REPO_DIR/secrets/caddy.env" /etc/nixlab/caddy.env
-    log "token Infomaniak distribué (/etc/nixlab/caddy.env)"
-  else
-    log "WARN : secrets/caddy.env absent — Caddy DNS-01 échouera"
   fi
 
   log "hôte déployé."
@@ -158,44 +161,37 @@ step_configs() {
 
 # ============================================================================
 step_secrets() {
-  require_cmd sops
-  require_cmd age
-  cd "$REPO_DIR"
+  require_cmd incus
 
-  local secret_file="$REPO_DIR/secrets/vaultwarden.age"
-  mkdir -p "$REPO_DIR/secrets"
+  local secret_dir="${XDG_CONFIG_HOME:-$HOME/.config}/nixlab"
+  local secret_file="$secret_dir/vaultwarden.env"
+  mkdir -p "$secret_dir"
+  chmod 700 "$secret_dir"
 
-  if [ ! -f "$secret_file" ]; then
-    log "génère un ADMIN_TOKEN aléatoire et le chiffre (SOPS+age)…"
-    local tmp plaintext token
-    tmp="$(mktemp)"
-    # Token admin Vaultwarden : 24 octets aléatoires en hex.
-    token="$(od -An -tx1 -N24 /dev/urandom | tr -d ' \n')"
+  if [ ! -e "$secret_file" ]; then
+    log "génère un ADMIN_TOKEN aléatoire sur l hôte…"
+    local tmp token
+    tmp="$(mktemp "$secret_dir/.vaultwarden.env.XXXXXX")"
+    trap 'rm -f "$tmp"' RETURN
+    token="$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
     printf 'ADMIN_TOKEN=%s\n' "$token" > "$tmp"
-    SOPS_AGE_KEY_FILE="$AGE_KEYFILE" sops --encrypt "$tmp" > "$secret_file"
-    rm -f "$tmp"
-    chmod 600 "$secret_file"
-    log "secret chiffré écrit : $secret_file"
-  else
-    log "secret déjà présent : $secret_file"
+    chmod 600 "$tmp"
+    mv "$tmp" "$secret_file"
   fi
+  [ -f "$secret_file" ] && [ -s "$secret_file" ] \
+    || die "fichier secret absent ou vide : $secret_file"
+  grep -Eq '^ADMIN_TOKEN=[^[:space:]]+$' "$secret_file" \
+    || die "fichier secret invalide : $secret_file (ADMIN_TOKEN attendu)"
+  chmod 600 "$secret_file"
 
-  log "distribue le secret vers $VAULT_INSTANCE…"
-  local plain vault_ip
-  plain="$(mktemp)"
-  trap 'rm -f "$plain"' RETURN
-  SOPS_AGE_KEY_FILE="$AGE_KEYFILE" sops --decrypt "$secret_file" > "$plain"
-
-  vault_ip="$(incus_instance_ip "$VAULT_INSTANCE")"
-  [ -n "$vault_ip" ] || die "pas d IP pour $VAULT_INSTANCE"
-
-  incus file push "$plain" "$VAULT_INSTANCE/etc/nixlab/vaultwarden.env" \
+  log "distribue le secret depuis le fichier privé de l hôte vers $VAULT_INSTANCE…"
+  incus file push "$secret_file" "$VAULT_INSTANCE/etc/nixlab/vaultwarden.env" \
     --create-dirs --mode 0600 --uid 0 --gid 0
 
   log "redémarre $VAULT_INSTANCE pour prendre le secret…"
   incus restart "$VAULT_INSTANCE"
   wait_instance "$VAULT_INSTANCE"
-  log "secrets déployés."
+  log "secret distribué."
 }
 
 # ============================================================================
@@ -263,7 +259,7 @@ step_verify() {
 # Ordre documenté (en-tête de ce fichier, AGENTS.md) : les secrets sont
 # poussés AVANT le premier switch — le service Vaultwarden exige
 # /etc/nixlab/vaultwarden.env (EnvironmentFile sans « - » : absence = échec
-# au démarrage).
+# au démarrage). Le secret est généré et conservé dans ~/.config/nixlab/ sur l hôte.
 step_all() {
   [ -n "$NIXLAB_SSH_HOST" ] || die "NIXLAB_SSH_HOST est absent de .ssh/connections.conf"
   step_host

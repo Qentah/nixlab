@@ -60,8 +60,6 @@ in
 
   environment.systemPackages = with pkgs; [
     git
-    age
-    sops
     jq
   ];
 

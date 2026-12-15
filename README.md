@@ -206,7 +206,6 @@ homelab/
 ├── flake.lock              # généré au premier build (à committer)
 ├── README.md
 ├── GLOSSARY.md             # vocabulaire du lab + décisions
-├── .sops.yaml              # configuration SOPS (clé publique age)
 ├── hosts/
 │   └── homelab-01/
 │       ├── configuration.nix
@@ -244,9 +243,8 @@ instances.
 -   Utiliser `nix flake check` comme contrôle de base.
 -   Utiliser `nix build` pour construire les artefacts nécessaires.
 -   Ne pas mettre de secrets dans les fichiers Nix suivis par Git.
--   Utiliser SOPS + age (ou une solution équivalente documentée) pour
-    les secrets.
--   Les clés de déchiffrement ne doivent jamais être copiées dans le
+-   Générer les secrets directement sur l’hôte ou les transférer depuis le
+    poste de construction via SSH/SCP ; les conserver hors du dépôt et du
     store Nix.
 -   Épingler les versions et documenter les mises à jour.
 
@@ -347,10 +345,13 @@ nix flake check
 ./scripts/deploy.sh all
 ```
 
-Ces commandes sont des objectifs d'interface, pas des commandes
-garanties par défaut. Les scripts doivent être implémentés, cohérents
-avec les outils choisis et testés. Ne pas laisser de commandes fictives
-dans la documentation.
+Avant `deploy.sh all`, le token DNS Caddy doit être renseigné dans le fichier
+local ignoré `secrets/caddy.env` sur le poste de construction. Le setup le
+transfère vers `~/.config/nixlab/caddy.env` sur l’hôte, hors du clone. Le token
+`ADMIN_TOKEN` de Vaultwarden est généré aléatoirement sur l’hôte au premier
+passage, conservé dans `~/.config/nixlab/vaultwarden.env` et transmis à
+l’instance ; il n’est pas nécessaire de créer de fichier secret Vaultwarden
+sur le poste de construction.
 
 ## 9. Sécurité minimale
 
@@ -360,7 +361,8 @@ dans la documentation.
 -   Seuls les ports nécessaires sont ouverts.
 -   Vaultwarden non exposé directement.
 -   Inscription désactivée par défaut.
--   Secrets hors Git et hors Nix store.
+-   Secrets générés sur l’hôte ou transférés depuis le poste de construction,
+    hors Git et hors Nix store.
 -   Volume persistant distinct pour les données.
 -   Volume persistant distinct pour les données ; aucune sauvegarde n'est
     fournie par le dépôt.
@@ -443,7 +445,7 @@ regrouper les paramètres à adapter :
     Incus) ;
 -   backend de stockage Incus ;
 -   clé SSH d'administration ;
--   méthode et clé age pour SOPS ;
+-   méthode de génération ou de transfert des secrets ;
 -   stratégie de sauvegarde externe à mettre en place avant la production
     (hors périmètre de ce dépôt).
 

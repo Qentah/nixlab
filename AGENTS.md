@@ -54,7 +54,8 @@
   et port public, par exemple
   `https://vault.lab.qenta.fr:443` et `https://incus.lab.qenta.fr:8443`.
 - Les données persistantes résident dans le volume Incus. Les secrets sont
-  distribués à l’exécution avec SOPS/age, jamais commités ni incorporés au
+  générés sur l’hôte ou transférés depuis le poste de construction, puis
+  distribués à l’exécution ; ils ne sont jamais commités ni incorporés au
   store Nix. Préserve les règles d’ignorés existantes.
 - Écris les commentaires et la documentation en français.
 - `flake.lock` est suivi par Git pour préserver le pinning reproductible ;
@@ -69,8 +70,8 @@
 - L’import d’image Incus requiert `rootfs/` sous forme de répertoire extrait,
   pas de fichier ; respecte les commentaires de `scripts/build-image.sh`.
 - Les helpers shell partagés (`log`, `die`, `require_cmd`, `wait_instance`,
-  `age_pub`, etc.) sont dans `scripts/lib.sh`. Réutilise-les au lieu de
-  redéfinir leur comportement dans les scripts.
+  etc.) sont dans `scripts/lib.sh`. Réutilise-les au lieu de redéfinir leur
+  comportement dans les scripts.
 
 ## Validation
 
@@ -145,9 +146,11 @@ source de vérité pour les étapes et leur ordre ; consulte son aide et son
 
 Dans la séquence `all`, `host` applique d’abord la configuration de l’hôte ;
 `secrets` doit ensuite précéder `configs`, qui bascule la configuration
-Vaultwarden et exige `/etc/nixlab/vaultwarden.env`. Si Caddy DNS-01 est utilisé,
-le fichier local ignoré `secrets/caddy.env` doit être présent sur le clone au
-moment de l’étape `host`. Ne copie, n’affiche et ne committe jamais les secrets
+Vaultwarden et exige `/etc/nixlab/vaultwarden.env` (généré côté hôte et
+conservé dans `~/.config/nixlab/vaultwarden.env`). Si Caddy DNS-01 est utilisé,
+le fichier local ignoré `secrets/caddy.env` est transféré depuis le poste de
+construction vers `~/.config/nixlab/caddy.env` avant l’étape `host`. Ne copie,
+n’affiche et ne committe jamais les secrets
 en clair ; `bootstrap-host.sh` prépare les clés et fonctionnalités Nix, mais
 ne clone ni ne met à jour le dépôt et ne déploie pas.
 
@@ -157,6 +160,13 @@ Le dépôt ne fournit pas de système de sauvegarde ou de restauration ; ne
 présente pas le volume persistant Incus comme une sauvegarde. Les scripts
 sourcent `lab.env` puis `lib.sh` relativement à leur propre chemin ; conserve
 ce modèle pour tout nouveau script.
+
+L’étape `secrets` génère un `ADMIN_TOKEN` aléatoire sur l’hôte et le réutilise depuis `~/.config/nixlab/vaultwarden.env`.
+
+Pour le token Caddy, crée le fichier local ignoré `secrets/caddy.env` depuis
+`secrets/caddy.env.example`, renseigne le vrai token uniquement sur le poste
+puis relance `scripts/setup.ps1` pour le transférer à l’hôte. Le script ne lit
+aucun secret dans le clone distant.
 
 Un hook Git est fourni dans `.githooks/pre-commit` et appelle
 `scripts/check-connections.sh` : il vérifie que `.ssh/connections.conf` existe

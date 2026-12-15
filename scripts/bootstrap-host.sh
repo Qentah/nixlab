@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Amorçage idempotent de l hôte homelab-01 : active les fonctionnalités Nix
-# expérimentales, génère les clés SSH et age manquantes.
+# expérimentales et génère les clés SSH manquantes.
 # À lancer sur l hôte lui-même après avoir copié le repo (scripts/build-image.sh
 # et deploy.sh s en servent ensuite).
 set -euo pipefail
@@ -8,7 +8,7 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lab.env"
 
 LOG_PREFIX="bootstrap"
-# Helpers partagés (log, die, age_pub…) : scripts/lib.sh.
+# Helpers partagés (log, die…) : scripts/lib.sh.
 . "${_SCRIPTS_DIR}/lib.sh"
 
 # --- 1. Fonctionnalités Nix (fichier utilisateur, sans toucher au système) ---
@@ -40,23 +40,5 @@ cat "$NIXLAB_CONTAINER_SSH_PUBLIC_KEY_FILE" "$NIXLAB_OPERATOR_PUBLIC_KEY_FILE" \
 mv "$NIXLAB_AUTHORIZED_KEYS_FILE.tmp" "$NIXLAB_AUTHORIZED_KEYS_FILE"
 chmod 644 "$NIXLAB_AUTHORIZED_KEYS_FILE"
 log "clés publiques prêtes pour les conteneurs"
-
-# --- 3. Clé age pour SOPS ---
-mkdir -p "$(dirname "$AGE_KEYFILE")"
-if [ ! -f "$AGE_KEYFILE" ]; then
-  log "génération d une clé age (via nix shell)…"
-  nix shell "nixpkgs#age" -c age-keygen -o "$AGE_KEYFILE"
-  PUB="$(age_pub)"
-  log "clé age publique : $PUB"
-  log "⚠ si cette clé diffère de celle de .sops.yaml (racine du repo), mettez la à jour"
-else
-  log "clé age déjà présente ($AGE_KEYFILE)"
-  PUB="$(age_pub)"
-  EXPECTED="$(sed -n 's/^[[:space:]]*age:[[:space:]]*//p' "$REPO_DIR/.sops.yaml" | head -1)"
-  [ -n "$EXPECTED" ] || die "aucune clé age trouvée dans .sops.yaml"
-  if [ "$PUB" != "$EXPECTED" ]; then
-    log "⚠ clé age locale ($PUB) ≠ clé attendue par .sops.yaml ($EXPECTED)"
-  fi
-fi
 
 log "terminé."
