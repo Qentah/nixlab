@@ -16,8 +16,6 @@ secrets/*.age.*
 secrets/*.env
 secrets/*.token
 
-# Config rclone (credentials Freebox + kDrive) : jamais commitée.
-# Gabarit suivi : secrets/rclone.conf.example
 secrets/*.conf
 
 # Cache de construction d'images Incus

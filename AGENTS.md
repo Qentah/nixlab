@@ -118,11 +118,12 @@ moment de l’étape `host`. Ne copie, n’affiche et ne committe jamais les sec
 en clair ; `bootstrap-host.sh` prépare les clés et fonctionnalités Nix, mais
 ne clone ni ne met à jour le dépôt et ne déploie pas.
 
-Pour l’amorçage, la construction d’image, les sauvegardes et les restaurations,
-consulte les aides et commentaires des scripts concernés (`scripts/bootstrap-host.sh`,
-`scripts/build-image.sh`, `scripts/backup.sh`, `scripts/restore.sh`). Les
-scripts sourcent `lab.env` puis `lib.sh` relativement à leur propre chemin ;
-conserve ce modèle pour tout nouveau script.
+Pour l’amorçage et la construction d’image, consulte les aides et commentaires
+des scripts concernés (`scripts/bootstrap-host.sh`, `scripts/build-image.sh`).
+Le dépôt ne fournit pas de système de sauvegarde ou de restauration ; ne
+présente pas le volume persistant Incus comme une sauvegarde. Les scripts
+sourcent `lab.env` puis `lib.sh` relativement à leur propre chemin ; conserve
+ce modèle pour tout nouveau script.
 
 Un hook Git est fourni dans `.githooks/pre-commit` et appelle
 `scripts/check-connections.sh` : il vérifie que `.ssh/connections.conf` existe

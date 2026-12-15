@@ -31,10 +31,4 @@ builtins.concatStringsSep "" [
   (line "ADMIN_USER" n.adminUser)
   (line "VAULT_PUBLIC_URL" "https://vault.${n.domain}")
   (line "INCUS_PUBLIC_URL" "https://incus.${n.domain}")
-  (line "BACKUP_FREEBOX_REMOTE" n.backup.freeboxRemote)
-  (line "BACKUP_FREEBOX_PATH" n.backup.freeboxPath)
-  (line "BACKUP_FREEBOX_RETENTION_DAYS" n.backup.freeboxRetentionDays)
-  (line "BACKUP_KDRIVE_REMOTE" n.backup.kdriveRemote)
-  (line "BACKUP_KDRIVE_PATH" n.backup.kdrivePath)
-  (line "BACKUP_KDRIVE_RETENTION_HOURS" n.backup.kdriveRetentionHours)
 ]

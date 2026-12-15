@@ -60,8 +60,7 @@ instances indépendantes gérées par Incus.
     -   `vault-01`
 6.  appliquer leurs configurations déclaratives depuis le dépôt ;
 7.  accéder à Vaultwarden via un nom DNS HTTPS servi par Caddy ;
-8.  redéployer une configuration après un changement Git ;
-9.  sauvegarder les données persistantes de Vaultwarden.
+8.  redéployer une configuration après un changement Git.
 
 Le processus doit être le plus simple possible, avec des commandes
 explicites et des erreurs compréhensibles. Un script shell est
@@ -160,18 +159,17 @@ Compose, pas de conteneurs natifs NixOS.
 -   Secrets fournis à l'exécution, jamais intégrés au dépôt ni stockés
     en clair dans le Nix store.
 
-### Persistance et sauvegardes
+### Persistance des données
 
 -   Utiliser un volume Incus persistant monté dans l'instance
     Vaultwarden.
 -   Vérifier le répertoire de données réellement utilisé par le module
     NixOS de la version nixpkgs retenue. Ne pas supposer un chemin sans
     le vérifier.
--   Sauvegarder la base SQLite, les pièces jointes et les fichiers
-    associés de manière cohérente.
--   Prévoir une sauvegarde externe chiffrée, par exemple avec Restic.
--   Documenter une procédure de restauration et la tester au moins une
-    fois.
+-   Les données restent sur le volume Incus lors du redéploiement de la
+    configuration de l'instance. Le dépôt ne fournit pas de sauvegarde ni de
+    procédure de restauration ; l'opérateur doit prévoir une stratégie externe
+    avant toute utilisation en production.
 
 ## 5. Dépôt Git attendu
 
@@ -202,8 +200,6 @@ homelab/
     ├── bootstrap-host.sh
     ├── build-image.sh
     ├── deploy.sh
-    ├── backup.sh
-    ├── restore.sh
     ├── lab.env             # dérive les constantes du flake (via facts.nix)
     ├── lib.sh              # helpers partagés (log, die, wait_instance…)
     └── facts.nix           # nixlab.* → « : "${VAR:="valeur"}" » pour le shell
@@ -324,7 +320,6 @@ Le README doit aboutir à un parcours du type :
 nix flake check
 ./scripts/build-image.sh
 ./scripts/deploy.sh all
-./scripts/backup.sh
 ```
 
 Ces commandes sont des objectifs d'interface, pas des commandes
@@ -342,7 +337,8 @@ dans la documentation.
 -   Inscription désactivée par défaut.
 -   Secrets hors Git et hors Nix store.
 -   Volume persistant distinct pour les données.
--   Sauvegardes chiffrées, avec procédure de restauration.
+-   Volume persistant distinct pour les données ; aucune sauvegarde n'est
+    fournie par le dépôt.
 -   Mises à jour maîtrisées via les révisions Git et `flake.lock`.
 
 Les conteneurs Incus partagent le noyau de l'hôte. Ils fournissent une
@@ -401,7 +397,7 @@ Valider dans cet ordre : 1. `nix flake check` ; 2. build de la
 configuration hôte ; 3. build de l'image ; 4. création et démarrage
 d'une instance de test ; 5. connexion SSH ; 6. déploiement Caddy ; 7.
 déploiement Vaultwarden ; 8. test du reverse proxy ; 9. test de
-persistance après redémarrage ; 10. test de sauvegarde et restauration.
+persistance après redémarrage.
 
 Si aucun hôte Incus n'est disponible, effectuer tous les contrôles
 statiques et builds possibles, puis signaler clairement les tests non
@@ -423,7 +419,8 @@ regrouper les paramètres à adapter :
 -   backend de stockage Incus ;
 -   clé SSH d'administration ;
 -   méthode et clé age pour SOPS ;
--   destination des sauvegardes.
+-   stratégie de sauvegarde externe à mettre en place avant la production
+    (hors périmètre de ce dépôt).
 
 Documenter les paramètres obligatoires avant une mise en production.
 
@@ -442,7 +439,7 @@ La première version est acceptable si :
     appropriée du conteneur ;
 -   le port Vaultwarden n'est pas exposé publiquement ;
 -   les secrets ne sont ni dans Git ni dans le store ;
--   une procédure de sauvegarde/restauration est documentée ;
+-   la persistance des données sur le volume Incus est documentée ;
 -   les limites et tests non effectués sont explicitement signalés.
 
 **Priorité absolue : obtenir un chemin minimal, reproductible et

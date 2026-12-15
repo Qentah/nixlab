@@ -62,8 +62,6 @@ in
     age
     sops
     jq
-    rclone
-    sqlite
   ];
 
   # Le pare-feu n'accepte SSH/HTTP/HTTPS que depuis le LAN ; le bridge Incus
@@ -153,49 +151,6 @@ in
   networking.nat = {
     enable = true;
     externalInterface = "ens18";
-  };
-
-  # --- Sauvegardes Vaultwarden ---
-  # Hot (horaire) : snapshot SQLite sans arrêt + push Freebox SMB.
-  systemd.services.nixlab-backup-hot = {
-    description = "Sauvegarde hot Vaultwarden + push Freebox (horaire)";
-    path = [ pkgs.bash pkgs.nix pkgs.rclone pkgs.sqlite pkgs.incus pkgs.coreutils pkgs.findutils pkgs.gnutar ];
-    serviceConfig = {
-      Type = "oneshot";
-      Environment = "HOME=/home/admin";
-      TimeoutStartSec = "30min";
-      ExecStart = "/home/admin/nixlab/scripts/backup-hot.sh";
-    };
-  };
-  systemd.timers.nixlab-backup-hot = {
-    wantedBy = [ "timers.target" ];
-    timerConfig = {
-      OnCalendar = "hourly";
-      Persistent = true;
-      RandomizedDelaySec = "5m";
-    };
-  };
-
-  # Cold (quotidien 03:00) : archive chiffrée + push kDrive.
-  systemd.services.nixlab-backup-cold = {
-    description = "Sauvegarde cold Vaultwarden + push kDrive (quotidien)";
-    path = [ pkgs.bash pkgs.nix pkgs.rclone pkgs.sqlite pkgs.incus pkgs.coreutils pkgs.findutils pkgs.gnutar pkgs.age pkgs.sops pkgs.jq ];
-    serviceConfig = {
-      Type = "oneshot";
-      Environment = "HOME=/home/admin";
-      TimeoutStartSec = "60min";
-      ExecStart = [
-        "/home/admin/nixlab/scripts/backup.sh"
-        "/home/admin/nixlab/scripts/backup-push.sh kdrive"
-      ];
-    };
-  };
-  systemd.timers.nixlab-backup-cold = {
-    wantedBy = [ "timers.target" ];
-    timerConfig = {
-      OnCalendar = "*-*-* 03:00:00";
-      Persistent = true;
-    };
   };
 
   system.stateVersion = "26.11";

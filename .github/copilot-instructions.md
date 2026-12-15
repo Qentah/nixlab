@@ -39,8 +39,6 @@ them out of sequence.
 ./scripts/deploy.sh secrets   # generate/distribute vaultwarden.env
 ./scripts/deploy.sh verify     # end-to-end checks (positive + negative)
 ./scripts/deploy.sh all       # host + image + instances + secrets + configs + verify
-./scripts/backup.sh           # encrypted Vaultwarden volume backup
-./scripts/restore.sh <archive.tar.age>
 ```
 
 Rules:
@@ -52,7 +50,7 @@ Rules:
 - `lab.env` derives shared vars (network, instance names, ports, public URL)
   from the flake via `scripts/facts.nix` (single `nix eval`). Override via env
   if needed; do not hardcode constants in scripts.
-- Shared helpers (log/die/require_cmd/wait_instance/volume_path/age_pub) live
+- Shared helpers (log/die/require_cmd/wait_instance/age_pub) live
   in `scripts/lib.sh`.
 - `deploy.sh verify` runs positive + negative end-to-end checks; treat a
   failing verify as a blocker, not a warning.

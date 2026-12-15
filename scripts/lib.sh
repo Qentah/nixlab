@@ -1,5 +1,5 @@
 # Helpers partagés des scripts d'exploitation NixLab. À sourcer APRÈS lab.env
-# (qui fournit AGE_KEYFILE, VOLUME_NAME, etc.). Une sonde, un correctif :
+# (qui fournit AGE_KEYFILE, etc.). Une sonde, un correctif :
 # tous les scripts en bénéficient (localité). Voir GLOSSARY.md.
 
 log() { printf '[%s] %s\n' "${LOG_PREFIX:-nixlab}" "$*"; }
@@ -17,7 +17,7 @@ instance_ready() { # instance_ready <nom>
   incus exec "$1" -- bash -c true >/dev/null 2>&1
 }
 
-# Attend qu'une instance réponde (démarrage, restauration, bascule de config).
+# Attend qu'une instance réponde (démarrage ou bascule de configuration).
 wait_instance() { # wait_instance <nom> [timeout_s]
   local name="$1" timeout="${2:-120}" waited=0
   log "attente que $name réponde (max ${timeout}s)…"
@@ -41,18 +41,6 @@ incus_instance_ip() { # incus_instance_ip <nom>
           | select(.family? == "inet" and (.scope? // "global") == "global")
           | .address ]
         | .[0] // empty' 2>/dev/null || true
-}
-
-# Localise le volume Incus (driver « dir ») sur l'hôte. Remplit les globales
-# VOL_PARENT (répertoire du volume lui-même) et VOLPATH (répertoire parent où
-# poser l archive de backup). Meurt si le volume est introuvable.
-volume_path() {
-  # Les volumes custom Incus sont stockés sous custom/<pool>_<volume>
-  # (ex. custom/default_nixlab-vaultwarden) : on cherche donc un répertoire
-  # dont le nom se termine par le nom du volume, dans un dossier custom/.
-  VOL_PARENT="$(sudo find /var/lib/incus/storage-pools -path '*/custom/*' -type d -name "*${VOLUME_NAME}" 2>/dev/null | head -1)"
-  [ -n "$VOL_PARENT" ] || die "volume $VOLUME_NAME introuvable dans les storage-pools"
-  VOLPATH="$(dirname "$VOL_PARENT")"
 }
 
 # Clé publique age (ligne « # public key: … » du fichier de clé). Affiche
