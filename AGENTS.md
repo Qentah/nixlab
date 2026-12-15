@@ -36,6 +36,20 @@
   distribués à l’exécution avec SOPS/age, jamais commités ni incorporés au
   store Nix. Préserve les règles d’ignorés existantes.
 - Écris les commentaires et la documentation en français.
+- `flake.lock` est suivi par Git pour préserver le pinning reproductible ;
+  mets-le à jour avec `nix flake update` puis committe-le.
+- Le module `container-base.nix` désactive le sandbox pour l’initialisation
+  du canal Nix (`system.installer.channel.disableSandbox = true`) : les
+  conteneurs Incus ne fournissent pas les namespaces noyau requis par le
+  sandbox Nix.
+- N’injecte pas le module nixpkgs Incus guest-agent dans les conteneurs LXC :
+  son chargeur attend des disques 9p/CD-ROM réservés aux VM. Le démon `incusd`
+  sur l’hôte fournit les opérations nécessaires (`exec`, IP et arrêt propre).
+- L’import d’image Incus requiert `rootfs/` sous forme de répertoire extrait,
+  pas de fichier ; respecte les commentaires de `scripts/build-image.sh`.
+- Les helpers shell partagés (`log`, `die`, `require_cmd`, `wait_instance`,
+  `age_pub`, etc.) sont dans `scripts/lib.sh`. Réutilise-les au lieu de
+  redéfinir leur comportement dans les scripts.
 
 ## Validation
 
