@@ -35,6 +35,7 @@ fi
   || die "clé publique opérateur absente : exécuter scripts/provision-ssh.sh depuis le poste de développement"
 mkdir -p "$(dirname "$NIXLAB_AUTHORIZED_KEYS_FILE")"
 cat "$NIXLAB_CONTAINER_SSH_PUBLIC_KEY_FILE" "$NIXLAB_OPERATOR_PUBLIC_KEY_FILE" \
+  | sed 's/\r$//' \
   | awk '!seen[$0]++' > "$NIXLAB_AUTHORIZED_KEYS_FILE.tmp"
 mv "$NIXLAB_AUTHORIZED_KEYS_FILE.tmp" "$NIXLAB_AUTHORIZED_KEYS_FILE"
 chmod 644 "$NIXLAB_AUTHORIZED_KEYS_FILE"

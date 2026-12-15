@@ -10,7 +10,10 @@ let
     if sshPublicKeyFile == "" then
       throw "NIXLAB_CONTAINER_SSH_PUBLIC_KEY_FILE doit désigner les clés publiques SSH locales (évaluation avec --impure)"
     else
-      lib.filter (key: key != "") (lib.splitString "\n" (builtins.readFile sshPublicKeyFile));
+      lib.filter (key: key != "") (
+        map (key: lib.removeSuffix "\r" key)
+          (lib.splitString "\n" (builtins.readFile sshPublicKeyFile))
+      );
 in
 {
   # Le service register-nix-paths (injecté par lxc-container.nix) charge le
