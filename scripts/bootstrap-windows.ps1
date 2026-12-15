@@ -39,6 +39,7 @@ function Read-Config([string]$Path) {
                 $variable = if ($match.Groups[1].Success) { $match.Groups[1].Value } else { $match.Groups[2].Value }
                 if ($variable -eq 'HOME') { return $HOME }
                 if ($variable -eq 'REPO_DIR') { return $repoDir }
+                if ($variable -eq 'USERPROFILE') { return $env:USERPROFILE }
                 if ($settings.ContainsKey($variable)) { return [string]$settings[$variable] }
                 return $match.Value
             })
@@ -80,24 +81,29 @@ try {
     $remoteUrlQ = "'" + $remoteUrl.Replace("'", "'\''") + "'"
 
     $sshDir = Split-Path -Parent $identity
+    if (-not (Test-Path -LiteralPath $identity -PathType Leaf) -and (Test-Path -LiteralPath $identity)) {
+        throw "Le chemin de la clé existe mais n'est pas un fichier : $identity"
+    }
     if (-not (Test-Path -LiteralPath $sshDir)) { New-Item -ItemType Directory -Path $sshDir -Force | Out-Null }
     if (-not (Test-Path -LiteralPath $identity -PathType Leaf)) {
         & $sshKeygen.Source -t ed25519 -a 64 -f $identity -N "" -C "nixlab-$env:USERNAME@$env:COMPUTERNAME"
         if ($LASTEXITCODE -ne 0) { throw "ssh-keygen a échoué (code $LASTEXITCODE)." }
     }
-    if (-not (Test-Path -LiteralPath $publicKey -PathType Leaf)) { throw "Clé publique absente : $publicKey" }
+    if (-not (Test-Path -LiteralPath $identity -PathType Leaf) -or -not (Test-Path -LiteralPath $publicKey -PathType Leaf)) {
+        throw "La paire de clés est incomplète. Clé privée : $identity ; clé publique attendue : $publicKey"
+    }
     $keyLine = (Get-Content -LiteralPath $publicKey -Raw).Trim()
     if (-not $keyLine.StartsWith('ssh-ed25519 ')) { throw 'Le fichier de clé publique ne contient pas une clé Ed25519 valide.' }
     $keyLineQ = "'" + $keyLine.Replace("'", "'\''") + "'"
 
     # Une seule session interactive pour valider l'hôte et saisir le mot de passe.
     # Le dépôt et la clé publique sont provisionnés dans cette même session.
-    $remoteSetup = "set -eu; if [ ! -d $remoteRepoQ/.git ]; then if [ -e $remoteRepoQ ]; then echo 'Le chemin distant existe mais ne contient pas un clone Git' >&2; exit 20; fi; mkdir -p `$(dirname $remoteRepoQ); git clone $remoteUrlQ $remoteRepoQ; fi; actual=`$(git -C $remoteRepoQ remote get-url origin); if [ `"`$actual`" != $remoteUrlQ ]; then echo 'URL origin différente de NIXLAB_GIT_REMOTE_URL' >&2; exit 21; fi; umask 077; mkdir -p ~/.ssh; touch ~/.ssh/authorized_keys; chmod 700 ~/.ssh; if ! grep -Fxq $keyLineQ ~/.ssh/authorized_keys; then printf '%s\\n' $keyLineQ >> ~/.ssh/authorized_keys; fi; chmod 600 ~/.ssh/authorized_keys; printf 'Clone prêt et clé publique autorisée : %s\\n' `$actual"
+    $remoteSetup = "set -eu; export PATH='/run/current-system/sw/bin':`$PATH; nixlab_git() { if command -v git >/dev/null 2>&1; then command git `"`$@`"; elif command -v nix >/dev/null 2>&1; then nix --extra-experimental-features 'nix-command flakes' shell nixpkgs#git -c git `"`$@`"; else echo 'Git et Nix sont introuvables sur NixLab.' >&2; return 127; fi; }; if [ ! -d $remoteRepoQ/.git ]; then if [ -e $remoteRepoQ ]; then echo 'Le chemin distant existe mais ne contient pas un clone Git' >&2; exit 20; fi; mkdir -p `$(dirname $remoteRepoQ); nixlab_git clone $remoteUrlQ $remoteRepoQ; fi; actual=`$(nixlab_git -C $remoteRepoQ remote get-url origin); if [ `"`$actual`" != $remoteUrlQ ]; then echo 'URL origin différente de NIXLAB_GIT_REMOTE_URL' >&2; exit 21; fi; umask 077; mkdir -p ~/.ssh; touch ~/.ssh/authorized_keys; chmod 700 ~/.ssh; if ! grep -Fxq $keyLineQ ~/.ssh/authorized_keys; then printf '%s\n' $keyLineQ >> ~/.ssh/authorized_keys; fi; chmod 600 ~/.ssh/authorized_keys; printf 'Clone prêt et clé publique autorisée : %s\n' `$actual"
     Invoke-Ssh @($sshBase + @($target, $remoteSetup))
 
     # Vérification stricte non-interactive : aucune demande de mot de passe ou de confirmation d'hôte.
     $keySshBase = @('-i', $identity, '-p', $sshPort, '-o', 'BatchMode=yes', '-o', 'PasswordAuthentication=no', '-o', 'KbdInteractiveAuthentication=no', '-o', 'PreferredAuthentications=publickey', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=10')
-    $verify = @($keySshBase + @($target, "printf 'NIXLAB_KEY_AUTH_OK '; hostname; whoami; git -C $remoteRepoQ rev-parse --show-toplevel"))
+    $verify = @($keySshBase + @($target, "export PATH='/run/current-system/sw/bin':`$PATH; printf 'NIXLAB_KEY_AUTH_OK '; hostname; whoami; if command -v git >/dev/null 2>&1; then git -C $remoteRepoQ rev-parse --show-toplevel; else nix --extra-experimental-features 'nix-command flakes' shell nixpkgs#git -c git -C $remoteRepoQ rev-parse --show-toplevel; fi"))
     Invoke-Ssh $verify
 
     # Installe/actualise un alias SSH standard pour les connexions futures.
@@ -106,8 +112,12 @@ try {
     $configText = [regex]::Replace($configText, '(?ms)^Host\s+nixlab\s*\r?\n.*?(?=^Host\s|^Match\s|\z)', '')
     $entry = "`nHost nixlab`n  HostName $sshHost`n  User $sshUser`n  Port $sshPort`n  IdentityFile `"$($identity.Replace('\', '/'))`"`n  IdentitiesOnly yes`n  BatchMode yes`n  PasswordAuthentication no`n  StrictHostKeyChecking yes`n"
     [System.IO.File]::WriteAllText($sshConfig, $configText.TrimEnd() + $entry, [System.Text.Encoding]::ASCII)
-    $aliasCheck = @('-o', 'BatchMode=yes', 'ConnectTimeout=10', 'nixlab', 'printf NIXLAB_ALIAS_OK')
+    $aliasCheck = @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', 'nixlab', "printf 'NIXLAB_ALIAS_OK\n'")
     Invoke-Ssh $aliasCheck
+
+    $markerPath = Join-Path $repoDir '.ssh\bootstrap-success'
+    $markerContent = "Bootstrap Windows réussi.`nConnexion SSH par clé et alias « nixlab » vérifiés.`nVérifié le : $(Get-Date -Format 'yyyy-MM-ddTHH:mm:ssK')`n"
+    [System.IO.File]::WriteAllText($markerPath, $markerContent, [System.Text.UTF8Encoding]::new($false))
 
     $success = "Configuration terminée.`n`nConnexion vérifiée par clé SSH, sans mot de passe.`nClone distant : $remoteRepo`nConnexion future : ssh nixlab`n`nLa clé privée est conservée localement : $identity"
     Write-Host $success -ForegroundColor Green

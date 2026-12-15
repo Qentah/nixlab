@@ -24,7 +24,11 @@ Pour initialiser le poste de construction Windows, copier
 `.ssh/connections.conf.example` en `.ssh/connections.conf`, puis renseigner
 l'hôte, l'utilisateur, le port, le chemin du clone distant et l'URL Git. La
 clé dédiée est créée dans `.ssh/` du poste ; ce dossier et le fichier de
-configuration sont ignorés par Git. Ne pas y stocker de mot de passe.
+configuration sont ignorés par Git. Ne pas y stocker de mot de passe. Après
+une configuration réussie, le script crée `.ssh/bootstrap-success` dans le
+dépôt local. Ce marqueur ignoré par Git indique aux agents que le
+bootstrap Windows et la vérification SSH ont réussi ; il ne signifie pas
+qu'un déploiement NixOS/Incus a été exécuté.
 
 Depuis PowerShell, lancer une première fois :
 
