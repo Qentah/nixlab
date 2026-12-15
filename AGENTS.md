@@ -28,6 +28,10 @@
 - Distingue les TLS : Caddy utilise `tls internal` pour l’accès LAN ; le
   domaine public utilise Let's Encrypt avec DNS-01. Le token DNS reste dans
   `secrets/caddy.env` et n’entre jamais dans Git ni dans le store Nix.
+- `nixlab.baseDomain` vaut `lab.qenta.fr`, sans schéma. Aucun service n'écoute
+  à la racine ; les URL de service sont dérivées en ajoutant leur sous-domaine
+  et port public, par exemple
+  `https://vault.lab.qenta.fr:443` et `https://incus.lab.qenta.fr:8443`.
 - Les données persistantes résident dans le volume Incus. Les secrets sont
   distribués à l’exécution avec SOPS/age, jamais commités ni incorporés au
   store Nix. Préserve les règles d’ignorés existantes.

@@ -61,9 +61,9 @@ Rules:
   SSH), `nixlab-base` (container template image), `vault-01` (Vaultwarden,
   applied via `nix copy` + `switch-to-configuration`).
 - `modules/common.nix`: `nixlab.*` option namespace centralizing names, IPs,
-  ports, public URL (`publicUrl`), Incus UI port (`incusUiPort`),
-  image/volume names. Both host and container configs read from it; never
-  duplicate these values (see `GLOSSARY.md`, « Constantes du lab »).
+  ports, base domain (`baseDomain`), service ports and Incus UI port
+  (`incusUiPort`), image/volume names. Both host and container configs read
+  from it; never duplicate these values (see `GLOSSARY.md`, « Constantes du lab »).
 - `modules/container-base.nix`: shared container socle (admin user + SSH key,
   passwordless sudo, Nix flakes, base packages). Flake-injected
   into every container config (not imported by container files — `pkgs` is
@@ -77,8 +77,11 @@ Rules:
   `incusbr0` = `10.20.10.1/24` with NAT, preseeded in
   `hosts/homelab-01/incus.nix`. `vault-01` static IP `10.20.10.20` in
   `containers/vaultwarden/configuration.nix`.
-- Caddy on host reverse-proxies `:443` → `vault-01:8222` (self-signed
-  `tls internal`). Port 8222 stays internal to the instance.
+- Caddy on host serves Vaultwarden at `https://vault.lab.qenta.fr:443` and
+  Incus at `https://incus.lab.qenta.fr:8443`; these names are derived from
+  `nixlab.baseDomain` (`lab.qenta.fr`), without a scheme. The root domain has
+  no service listener. Vaultwarden's port 8222
+  stays internal to the instance.
 - Persistent data: Incus volume `nixlab-vaultwarden` mounted at
   `/var/lib/vaultwarden` in `vault-01`.
 - Secrets: SOPS + age; public key in `.sops.yaml`. `deploy.sh secrets`
@@ -99,8 +102,9 @@ Rules:
 
 Two distinct certificate modes — do not confuse them:
 - LAN / internal: self-signed via Caddy `tls internal` (default for the LAN IP).
-- Public domain (`nixlab.publicUrl`, default `https://vault.qenta.fr`): Let's
-  Encrypt via DNS-01 challenge (Infomaniak). Token supplied through
+- Public service subdomains derived from the base domain (`nixlab.baseDomain`,
+  default `lab.qenta.fr`): Let's Encrypt via DNS-01 challenge (Infomaniak).
+  The root domain itself has no service listener. Token supplied through
   `services.caddy.environmentFile` pointing at the non-tracked
   `secrets/caddy.env`. Never put the token in the Nix store.
 

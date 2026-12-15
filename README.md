@@ -71,9 +71,9 @@ préférable à un orchestrateur maison.
 ``` text
                     Internet / LAN
                           |
-                    DNS vault.example.tld
+                    DNS vault.lab.qenta.fr
                           |
-                    TCP 80 / 443
+                    TCP 80 / 443 / 8443
                           |
                  +------------------+
                  | Hôte NixOS       |
@@ -154,7 +154,9 @@ Compose, pas de conteneurs natifs NixOS.
     nixpkgs épinglée.
 -   Écoute sur le réseau interne, port `8222`.
 -   Inscription publique désactivée par défaut.
--   Domaine public configuré avec l'URL HTTPS.
+-   Domaine de base `lab.qenta.fr` (sans schéma ni service à la racine) :
+    Vaultwarden est servi sur `https://vault.lab.qenta.fr:443` et Incus sur
+    `https://incus.lab.qenta.fr:8443`.
 -   Données persistantes hors du système éphémère du conteneur.
 -   Secrets fournis à l'exécution, jamais intégrés au dépôt ni stockés
     en clair dans le Nix store.

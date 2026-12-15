@@ -213,15 +213,15 @@ step_verify() {
 
   # Caddy sur l'hôte expose Vaultwarden en HTTPS sur le port 443
   # (certificat auto-signé → -k pour ignorer la vérification).
-  # VAULT_PUBLIC_URL : point d'entrée public de Vaultwarden (vault.<domain>,
-  # dérivé du flake par lab.env) — la vérification suit la valeur centrale,
-  # pas une IP recopiée.
+  # VAULT_PUBLIC_URL : URL publique de Vaultwarden (vault.<domaine>:<port>,
+  # dérivée du flake par lab.env) — la vérification suit les valeurs centrales,
+  # pas une IP ou un port recopié.
   log "curl $VAULT_PUBLIC_URL/ via Caddy hôte (attendu : 200)…"
   curl -kfsS --max-time 10 "$VAULT_PUBLIC_URL/" >/dev/null \
     && log "Caddy OK ($VAULT_PUBLIC_URL)" \
     || die "Caddy inaccessible sur $VAULT_PUBLIC_URL"
 
-  # Incus UI exposée publiquement derrière Caddy (incus.<domain>).
+  # Interface Incus derrière Caddy (incus.<domaine>:<port public>).
   log "curl $INCUS_PUBLIC_URL/ via Caddy hôte (attendu : 200)…"
   curl -kfsS --max-time 10 "$INCUS_PUBLIC_URL/" >/dev/null \
     && log "Caddy OK ($INCUS_PUBLIC_URL)" \

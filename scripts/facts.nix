@@ -7,6 +7,7 @@
 let
   flake = builtins.getFlake (toString ../.);
   n = flake.nixosConfigurations.homelab-01.config.nixlab;
+  baseDomain = n.baseDomain;
 
   # toJSON : chaînes entre guillemets JSON (sûres au shell), entiers nus.
   v = builtins.toJSON;
@@ -29,6 +30,6 @@ builtins.concatStringsSep "" [
   (line "VOLUME_NAME" n.image.volume)
   (line "POOL" n.image.pool)
   (line "ADMIN_USER" n.adminUser)
-  (line "VAULT_PUBLIC_URL" "https://vault.${n.domain}")
-  (line "INCUS_PUBLIC_URL" "https://incus.${n.domain}")
+  (line "VAULT_PUBLIC_URL" "https://vault.${baseDomain}:${toString n.vaultPublicPort}")
+  (line "INCUS_PUBLIC_URL" "https://incus.${baseDomain}:${toString n.incusPublicPort}")
 ]

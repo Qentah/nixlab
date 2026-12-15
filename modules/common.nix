@@ -7,17 +7,16 @@ let
 in
 {
   options.nixlab = {
-    # Domaine de base du lab. Source de vérité unique pour les sous-domaines
-    # (vault.<domain>, incus.<domain>, …) et les certificats wildcard.
-    domain = lib.mkOption {
+    # Domaine de base du lab, sans schéma ni sous-domaine de service.
+    # Les services ajoutent leur sous-domaine et leur port public.
+    baseDomain = lib.mkOption {
       type = lib.types.str;
       default = "lab.qenta.fr";
       example = "lab.qenta.fr";
       description = ''
-        Domaine de base du lab (sans sous-domaine). Les services sont exposés
-        sous des sous-domaines dérivés : vault.<domain>, incus.<domain>, etc.
-        Le certificat est obtenu en wildcard (*.<domain>) par challenge DNS-01
-        (Infomaniak). L'IP LAN conserve un certificat auto-signé (tls internal).
+        Domaine de base du lab, sans schéma. Aucun service n'écoute à la racine ;
+        les services utilisent des sous-domaines et ports dédiés (par exemple
+        https://vault.lab.qenta.fr:443 et https://incus.lab.qenta.fr:8443).
       '';
     };
 
@@ -101,6 +100,19 @@ in
       description = "Port d'écoute de l'interface web/démon Incus sur l'hôte.";
     };
 
+    # Ports publics des services derrière Caddy. Le port 8222 reste interne
+    # à Vaultwarden et n'est jamais ouvert sur l'hôte.
+    vaultPublicPort = lib.mkOption {
+      type = lib.types.port;
+      default = 443;
+      description = "Port HTTPS public de Vaultwarden derrière Caddy.";
+    };
+    incusPublicPort = lib.mkOption {
+      type = lib.types.port;
+      default = 8443;
+      description = "Port HTTPS public de l'interface Incus derrière Caddy.";
+    };
+
     # Utilisateur administrateur présent dans l'image et les instances.
     adminUser = lib.mkOption {
       type = lib.types.str;
@@ -115,6 +127,10 @@ in
       {
         assertion = lib.hasInfix "." cfg.network.subnet;
         message = "nixlab.network.subnet doit être un CIDR valide (ex. 10.20.10.0/24).";
+      }
+      {
+        assertion = builtins.match "[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*" cfg.baseDomain != null;
+        message = "nixlab.baseDomain doit être un nom de domaine sans schéma ni sous-domaine de service (ex. lab.qenta.fr).";
       }
     ];
   };

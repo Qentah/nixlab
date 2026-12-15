@@ -1,11 +1,11 @@
 # Vaultwarden : serveur de mots de passe compatible Bitwarden.
 # Jamais exposé sur le LAN : uniquement accessible via le proxy Caddy de
 # l'hôte, qui relaie depuis le bridge Incus vers 8222 (voir configuration.nix
-# de l'hôte et nixlab.domain).
+# de l'hôte et nixlab.baseDomain).
 # Inscriptions fermées (SIGNUPS_ALLOWED = false) ; les comptes sont créés
 # par l'admin via l interface d administration.
 # Le module Vaultwarden est injecté par le flake (vaultwardenModule).
-{ config, lib, ... }:
+{ config, ... }:
 
 let
   cfg = config.nixlab;
@@ -18,9 +18,9 @@ in
     config = {
       ROCKET_ADDRESS = "0.0.0.0";
       ROCKET_PORT = cfg.vaultwardenPort;
-      # URL publique annoncée aux clients (derrière le proxy Caddy de l'hôte).
-      # Dérivée de nixlab.domain : vault.<domain>.
-      DOMAIN = "https://vault.${cfg.domain}";
+      # URL publique annoncée aux clients. Le port public mène à Caddy ; le
+      # port Vaultwarden 8222 reste uniquement interne au bridge Incus.
+      DOMAIN = "https://vault.${cfg.baseDomain}:${toString cfg.vaultPublicPort}";
       SIGNUPS_ALLOWED = false;
       # IP réelle du client derrière Caddy : Caddy positionne X-Forwarded-For.
       # IP_HEADER doit correspondre à un en-tête réellement envoyé par le proxy,

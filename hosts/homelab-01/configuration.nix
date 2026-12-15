@@ -4,6 +4,7 @@
 
 let
   cfg = config.nixlab;
+  baseDomain = cfg.baseDomain;
 in
 {
   imports = [
@@ -64,15 +65,15 @@ in
     jq
   ];
 
-  # Le pare-feu n'accepte SSH/HTTP/HTTPS que depuis le LAN ; le bridge Incus
-  # est déclaré de confiance pour que les conteneurs joignent l'hôte et Internet.
+  # Le pare-feu autorise SSH/HTTP/HTTPS et le port public Incus ; le bridge
+  # Incus est déclaré de confiance pour que les conteneurs joignent l'hôte et Internet.
   # Le port UI Incus (nixlab.incusUiPort) n'est PLUS ouvert : l'UI/API Incus
   # n'écoute que sur le loopback (hosts/homelab-01/incus.nix) et est exposée
-  # au LAN/Internet uniquement via Caddy (incus.<domain>).
+  # au LAN/Internet uniquement via Caddy (incus.<domaine>:<port public>).
   networking.nftables.enable = true;
   networking.firewall = {
     enable = true;
-    allowedTCPPorts = [ 22 80 443 ];
+    allowedTCPPorts = [ 22 80 cfg.vaultPublicPort cfg.incusPublicPort ];
     trustedInterfaces = [ cfg.network.bridge ];
     # Désactive le filtrage de chemin inverse strict pour permettre le trafic
     # provenant de sous-réseaux routés (ex. Tailscale subnet router) dont la
@@ -80,9 +81,8 @@ in
     checkReversePath = false;
   };
 
-  # Caddy reverse proxy sur l'hôte : sert Vaultwarden en HTTPS (port 443)
-  # avec un certificat auto-signé (tls internal) pour satisfaire l'API
-  # Subtle Crypto du navigateur. Le port 80 redirige vers HTTPS.
+  # Caddy reverse proxy sur l'hôte : TLS public pour Vaultwarden et Incus,
+  # certificat interne pour l'accès LAN par IP. Le port 80 redirige vers HTTPS.
   services.caddy = {
     enable = true;
     # Utilisateur « caddy » dédié (défaut du module) : StateDirectory
@@ -119,26 +119,28 @@ in
     globalConfig = "skip_install_trust";
     extraConfig = ''
       http://${cfg.network.hostLanIp} {
-        redir https://vault.${cfg.domain}{uri} permanent
+        redir https://vault.${baseDomain}:${toString cfg.vaultPublicPort}{uri} permanent
       }
-      ${cfg.network.hostLanIp} {
+      ${cfg.network.hostLanIp}:${toString cfg.vaultPublicPort} {
         tls internal
         reverse_proxy ${cfg.network.vaultIp}:${toString cfg.vaultwardenPort}
       }
-      *.${cfg.domain} {
+      vault.${baseDomain}:${toString cfg.vaultPublicPort} {
         tls {
           dns infomaniak {$INFOMANIAK_API_TOKEN}
         }
-        @vault host vault.${cfg.domain}
-        handle @vault {
-          reverse_proxy ${cfg.network.vaultIp}:${toString cfg.vaultwardenPort}
+        reverse_proxy ${cfg.network.vaultIp}:${toString cfg.vaultwardenPort}
+      }
+      incus.${baseDomain}:${toString cfg.incusPublicPort} {
+        # Incus écoute sur le loopback du même port ; la liaison à l'IP LAN
+        # évite tout conflit entre Caddy et le démon.
+        bind ${cfg.network.hostLanIp}
+        tls {
+          dns infomaniak {$INFOMANIAK_API_TOKEN}
         }
-        @incus host incus.${cfg.domain}
-        handle @incus {
-          reverse_proxy https://127.0.0.1:${toString cfg.incusUiPort} {
-            transport http {
-              tls_insecure_skip_verify
-            }
+        reverse_proxy https://127.0.0.1:${toString cfg.incusUiPort} {
+          transport http {
+            tls_insecure_skip_verify
           }
         }
       }
