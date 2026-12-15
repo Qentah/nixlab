@@ -140,17 +140,6 @@ step_configs() {
   local vault_ip
   vault_ip="$(incus_instance_ip "$VAULT_INSTANCE")"
 
-  # Snapshot de sécurité avant tout déploiement de configuration : permet
-  # de revenir à l'état précédent en cas d'échec de la bascule.
-  if incus info "$VAULT_INSTANCE" >/dev/null 2>&1; then
-    local snap_name="pre-deploy-$(date +%Y%m%d-%H%M%S)"
-    log "snapshot de sécurité $snap_name sur $VAULT_INSTANCE…"
-    incus snapshot create "$VAULT_INSTANCE" "$snap_name"
-    log "snapshot créé : $snap_name"
-  else
-    log "instance $VAULT_INSTANCE absente — pas de snapshot (premier déploiement)"
-  fi
-
   deploy_one vault-01  "$VAULT_INSTANCE" "$vault_ip"
 
   log "configs déployées."
@@ -191,14 +180,6 @@ step_secrets() {
 
   incus file push "$plain" "$VAULT_INSTANCE/etc/nixlab/vaultwarden.env" \
     --create-dirs --mode 0600 --uid 0 --gid 0
-
-  # Snapshot de sécurité avant le redémarrage lié à la distribution du secret.
-  if incus info "$VAULT_INSTANCE" >/dev/null 2>&1; then
-    local snap_name="pre-secrets-$(date +%Y%m%d-%H%M%S)"
-    log "snapshot de sécurité $snap_name sur $VAULT_INSTANCE…"
-    incus snapshot create "$VAULT_INSTANCE" "$snap_name"
-    log "snapshot créé : $snap_name"
-  fi
 
   log "redémarre $VAULT_INSTANCE pour prendre le secret…"
   incus restart "$VAULT_INSTANCE"
