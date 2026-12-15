@@ -1,5 +1,13 @@
 # NixLab — guide agent
 
+## Environnement de développement
+
+- L’environnement de développement courant est Windows 11 avec PowerShell 7. Les commandes de développement locales doivent être compatibles avec PowerShell 7.
+- Les commandes Linux, Bash et NixOS ne s’exécutent pas sur le poste Windows. Toute commande qui nécessite Linux, Bash, Nix ou l’accès au lab (validation, construction, configuration ou exploitation) doit être exécutée sur l’hôte NixLab au moyen d’une session SSH interactive, conformément à la procédure ci-dessous.
+- Depuis le poste Windows, limite-toi aux opérations locales adaptées, comme
+  l’édition des fichiers et l’inspection du diff Git. Ne lance aucune opération
+  sur l’hôte ou les instances sans demande explicite de déploiement.
+
 ## À faire d’abord
 
 - Pour toute tâche NixLab couverte (NixOS, Incus, Caddy, Vaultwarden, réseau,
@@ -53,11 +61,7 @@
 
 ## Validation
 
-Il n’y a pas de suite de tests. Nix n’est pas installé sur l’environnement
-Windows : ne lance pas de commande Nix localement. Depuis Windows, si Bash est
-disponible, la validation locale possible est `bash -n scripts/*.sh`.
-Sur l’hôte Nix ou en CI, exécute `nix flake check`, puis construis les
-toplevels concernés. Validation complète actuelle :
+Il n’y a pas de suite de tests. Depuis le poste Windows 11/PowerShell 7, ne lance pas de commandes Linux, Bash ou NixOS ; les validations qui en dépendent doivent être exécutées sur l’hôte NixLab via SSH. Sur cet hôte, exécute `nix flake check`, puis construis les toplevels concernés. Validation complète actuelle :
 
 ```bash
 nix flake check
@@ -80,9 +84,7 @@ source de vérité pour les étapes et leur ordre ; consulte son aide et son
 
 ### Procédure reproductible
 
-1. **Préparer et valider le changement côté développement.** Vérifie les
-  changements et l’absence de secrets en clair. Exécute les validations
-  disponibles ; Nix s’exécute sur l’hôte ou en CI, pas sur le poste Windows.
+1. **Préparer et valider le changement côté développement.** Depuis Windows 11/PowerShell 7, vérifie les changements Git et l’absence de secrets en clair. Toute validation nécessitant Linux, Bash ou NixOS s’exécute sur l’hôte NixLab via SSH ; aucune commande de ce type ne doit être lancée localement.
 2. **Publier le commit à déployer.** Committe et pousse les changements depuis
   le poste de développement vers le dépôt distant. Vérifie que le commit
   contient les bons fichiers et aucun secret. Les fichiers secrets ignorés
