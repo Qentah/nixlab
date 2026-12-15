@@ -17,13 +17,13 @@ in
     enable = true;
     # Interface web Incus : activée, mais le démon n'écoute que sur le loopback
     # (core.https_address = 127.0.0.1). L'exposition externe se fait via Caddy
-    # (incus.lab.qenta.fr:8443) — voir hosts/homelab-01/configuration.nix.
+    # (incus.nixlab.qenta.fr:8443) — voir hosts/homelab-01/configuration.nix.
     ui.enable = true;
 
     preseed = {
       config = {
         # L'UI/API Incus n'est plus exposée sur le LAN : elle n'écoute que sur
-        # le loopback. L'accès externe se fait via Caddy (incus.lab.qenta.fr:8443),
+        # le loopback. L'accès externe se fait via Caddy (incus.nixlab.qenta.fr:8443),
         # qui relaie vers ce port en HTTPS avec vérification TLS désactivée
         # côté backend (certificat auto-signé d'Incus). Voir configuration.nix.
         "core.https_address" = "127.0.0.1:${toString cfg.incusUiPort}";
@@ -43,9 +43,9 @@ in
       storage_pools = [
         {
           name = cfg.image.pool;
-          driver = "dir";
+          driver = "btrfs";
           config = {
-            source = "/var/lib/incus/storage-pools/${cfg.image.pool}";
+            size = cfg.image.poolSize;
           };
         }
       ];
@@ -64,7 +64,9 @@ in
             root = {
               path = "/";
               pool = cfg.image.pool;
-              size = "35GiB";
+              # Le pool Btrfs est limité à 8 Gio ; conserver de la marge pour
+              # le volume persistant et les snapshots.
+              size = "6GiB";
               type = "disk";
             };
           };

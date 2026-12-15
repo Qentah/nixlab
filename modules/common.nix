@@ -11,12 +11,12 @@ in
     # Les services ajoutent leur sous-domaine et leur port public.
     baseDomain = lib.mkOption {
       type = lib.types.str;
-      default = "lab.qenta.fr";
-      example = "lab.qenta.fr";
+      default = "nixlab.qenta.fr";
+      example = "nixlab.qenta.fr";
       description = ''
         Domaine de base du lab, sans schéma. Aucun service n'écoute à la racine ;
         les services utilisent des sous-domaines et ports dédiés (par exemple
-        https://vault.lab.qenta.fr:443 et https://incus.lab.qenta.fr:8443).
+        https://vault.nixlab.qenta.fr:443 et https://incus.nixlab.qenta.fr:8443).
       '';
     };
 
@@ -80,8 +80,13 @@ in
       };
       pool = lib.mkOption {
         type = lib.types.str;
-        default = "default";
-        description = "Nom du pool de stockage Incus utilisé.";
+        default = "nixlab-btrfs";
+        description = "Nom du pool de stockage Btrfs Incus utilisé.";
+      };
+      poolSize = lib.mkOption {
+        type = lib.types.str;
+        default = "8GiB";
+        description = "Taille du pool Btrfs Incus adossé à un fichier sur le système de fichiers hôte.";
       };
     };
 
@@ -130,7 +135,7 @@ in
       }
       {
         assertion = builtins.match "[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*" cfg.baseDomain != null;
-        message = "nixlab.baseDomain doit être un nom de domaine sans schéma ni sous-domaine de service (ex. lab.qenta.fr).";
+        message = "nixlab.baseDomain doit être un nom de domaine sans schéma ni sous-domaine de service (ex. nixlab.qenta.fr).";
       }
     ];
   };

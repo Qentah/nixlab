@@ -7,7 +7,8 @@
 #      -> dossier « tarball/ » contenant nixos-lxc-image-x86_64-linux.tar.xz
 #      (archive racine + /sbin/init pointant vers le toplevel embarqué)
 #   2. On monte un répertoire « décomposé » au format attendu par Incus 7 :
-#      rootfs/ (archive NixOS extraite), templates/, metadata.yaml, puis
+#      rootfs/ (archive NixOS extraite en root pour préserver propriétaires et
+#      liens symboliques), templates/, metadata.yaml, puis
 #      « incus image import <dir> --alias nixlab-nixos ».
 #      IMPORTANT : rootfs doit être un repertoire contenant la racine du
 #      conteneur, pas un fichier. Le démon Incus determine le type d image en
@@ -51,12 +52,15 @@ TARBALL_SHA256="$(sha256sum "$TARBALL" | cut -d' ' -f1)"
 
 # L'identité de l'archive suffit à décider si le rootfs doit être préparé.
 # On interroge Incus avant l'extraction, qui est l'opération coûteuse.
+IMAGE_FORMAT_VERSION=2
 IMAGE_METADATA="$(incus image info "$IMAGE_ALIAS" --format json 2>/dev/null || true)"
 IMAGE_FINGERPRINT="$(printf '%s' "$IMAGE_METADATA" | jq -r '.fingerprint // empty' 2>/dev/null || true)"
 IMAGE_TARBALL_SHA256="$(printf '%s' "$IMAGE_METADATA" | jq -r '.properties["nixlab.tarball-sha256"] // empty' 2>/dev/null || true)"
+IMAGE_STORED_FORMAT_VERSION="$(printf '%s' "$IMAGE_METADATA" | jq -r '.properties["nixlab.image-format-version"] // empty' 2>/dev/null || true)"
 if [ -n "$IMAGE_FINGERPRINT" ] && [ -n "$IMAGE_TARBALL_SHA256" ]; then
-  if [ "$IMAGE_TARBALL_SHA256" = "$TARBALL_SHA256" ]; then
-    log "l image $IMAGE_ALIAS est déjà identique (SHA-256 $IMAGE_TARBALL_SHA256) : extraction et import ignorés"
+  if [ "$IMAGE_TARBALL_SHA256" = "$TARBALL_SHA256" ] \
+    && [ "$IMAGE_STORED_FORMAT_VERSION" = "$IMAGE_FORMAT_VERSION" ]; then
+    log "l image $IMAGE_ALIAS est déjà identique (SHA-256 $IMAGE_TARBALL_SHA256, format $IMAGE_FORMAT_VERSION) : extraction et import ignorés"
     incus image list
     log "terminé. Instance à créer ensuite : scripts/deploy.sh instances"
     exit 0
@@ -89,10 +93,16 @@ WORK="$REPO_DIR/.cache/image"
 # précédente menée en root. Sans ce repli, set -e tue le script au
 # nettoyage d'un rootfs déjà extrait (seconde exécution).
 rm -rf "$WORK" 2>/dev/null || sudo rm -rf "$WORK"
-mkdir -p "$WORK/rootfs" "$WORK/templates"
+mkdir -p "$WORK/templates"
+sudo mkdir -p "$WORK/rootfs"
+sudo chown root:root "$WORK/rootfs"
 
 log "extrait l archive dans rootfs/ et prepare l import…"
-tar -xJf "$TARBALL" -C "$WORK/rootfs"
+sudo tar --numeric-owner -xJf "$TARBALL" -C "$WORK/rootfs"
+[ "$(sudo stat -c '%u' "$WORK/rootfs")" = 0 ] \
+  || die "rootfs doit appartenir à root pour préserver les permissions système"
+sudo test -L "$WORK/rootfs/var/run" \
+  || die "l image extraite ne contient pas le lien /var/run vers /run"
 cat > "$WORK/metadata.yaml" <<YAML
 architecture: x86_64
 creation_date: 1733011200
@@ -100,6 +110,7 @@ properties:
   description: "Image NixOS de base du lab NixLab (container nixlab-base)"
   "os": "NixOS"
   "nixlab.tarball-sha256": "$TARBALL_SHA256"
+  "nixlab.image-format-version": "$IMAGE_FORMAT_VERSION"
 YAML
 
 # --- Remplacement de l alias Incus ---

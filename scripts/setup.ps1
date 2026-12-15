@@ -87,7 +87,7 @@ Cette opération va :
   1. configurer et vérifier l'accès SSH Windows ;
   2. transférer la clé publique opérateur et le secret Caddy vers des emplacements privés hors du clone ;
   3. vérifier et mettre à jour le clone distant sans écraser ses changements ;
-  4. exécuter bootstrap-host.sh puis deploy.sh all (modifications NixOS/Incus).
+  4. exécuter bootstrap-host.sh puis deploy.sh all.
 Le dépôt local doit être propre, publié et synchronisé. Aucun secret ne sera affiché.
 '@
     if ($WhatIf) {

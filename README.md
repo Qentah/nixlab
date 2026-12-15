@@ -94,7 +94,7 @@ préférable à un orchestrateur maison.
 ``` text
                     Internet / LAN
                           |
-                    DNS vault.lab.qenta.fr
+                    DNS vault.nixlab.qenta.fr
                           |
                     TCP 80 / 443 / 8443
                           |
@@ -177,9 +177,9 @@ Compose, pas de conteneurs natifs NixOS.
     nixpkgs épinglée.
 -   Écoute sur le réseau interne, port `8222`.
 -   Inscription publique désactivée par défaut.
--   Domaine de base `lab.qenta.fr` (sans schéma ni service à la racine) :
-    Vaultwarden est servi sur `https://vault.lab.qenta.fr:443` et Incus sur
-    `https://incus.lab.qenta.fr:8443`.
+-   Domaine de base `nixlab.qenta.fr` (sans schéma ni service à la racine) :
+    Vaultwarden est servi sur `https://vault.nixlab.qenta.fr:443` et Incus sur
+    `https://incus.nixlab.qenta.fr:8443`.
 -   Données persistantes hors du système éphémère du conteneur.
 -   Secrets fournis à l'exécution, jamais intégrés au dépôt ni stockés
     en clair dans le Nix store.
@@ -298,13 +298,10 @@ implémentées et testées :
 1.  Installer/activer Incus via NixOS.
 2.  Initialiser Incus de façon non interactive ou documenter les
     réponses nécessaires.
-3.  Configurer le backend de stockage.
+3.  Configurer le pool Btrfs Incus `nixlab-btrfs`, limité à 8 Gio.
 4.  Créer/configurer le bridge réseau et son sous-réseau.
 5.  Vérifier que l'hôte et les instances peuvent communiquer.
 
-Les choix de stockage (par exemple `dir` ou ZFS) doivent être
-explicités. Ne pas imposer ZFS si le matériel ou les besoins ne le
-justifient pas.
 
 ### Étape C --- Image et instances
 

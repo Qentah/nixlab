@@ -11,7 +11,7 @@ Poste opérateur
   └─ SSH interactif ──> hôte NixOS homelab-01
                           ├─ Caddy : HTTP/HTTPS, terminaison TLS et reverse proxy
                           ├─ incusd : cycle de vie, exécution et fichiers des instances
-                          ├─ pool Incus « default » (pilote dir)
+                          ├─ pool Incus « nixlab-btrfs » (Btrfs, 8 Gio)
                           └─ bridge Incus incusbr0 (NAT)
                                └─ vault-01 (NixOS / conteneur LXC)
                                     ├─ Vaultwarden : TCP 8222
@@ -32,7 +32,7 @@ Le [flake.nix](./flake.nix) épingle nixpkgs sur `nixos-26.11` et définit trois
 
 Le flake injecte dans les deux configurations de conteneur `modules/common.nix`, `modules/container-base.nix` et le module LXC fourni par nixpkgs. Le module nixpkgs Vaultwarden est ajouté seulement à `vault-01`. Les fichiers applicatifs de conteneur ne tentent donc pas d’importer eux-mêmes un module qui dépend de `pkgs`.
 
-[modules/common.nix](./modules/common.nix) définit le namespace `nixlab.*` : domaine, réseau Incus, instance, image, pool, ports, volume et utilisateur d’administration. [scripts/facts.nix](./scripts/facts.nix) évalue ces options et produit des affectations shell ; [scripts/lab.env](./scripts/lab.env) charge ces valeurs ainsi que les paramètres SSH locaux. Les scripts ne doivent pas recopier ces constantes.
+[modules/common.nix](./modules/common.nix) définit le namespace `nixlab.*` : domaine, réseau Incus, instance, image, pool et sa taille, ports, volume et utilisateur d’administration. [scripts/facts.nix](./scripts/facts.nix) évalue ces options et produit des affectations shell ; [scripts/lab.env](./scripts/lab.env) charge ces valeurs ainsi que les paramètres SSH locaux. Les scripts ne doivent pas recopier ces constantes.
 
 ### Modules de l’hôte
 
@@ -40,7 +40,7 @@ Le flake injecte dans les deux configurations de conteneur `modules/common.nix`,
 
 [hosts/homelab-01/networking.nix](./hosts/homelab-01/networking.nix) active NetworkManager pour recevoir par DHCP l’adresse de `ens18`, la passerelle et les DNS. `NIXLAB_SSH_HOST` dans `.ssh/connections.conf` doit correspondre à une réservation DHCP et sert seulement d’adresse d’écoute à Caddy et de cible aux vérifications. Le déploiement transmet cette valeur via l’environnement et évalue Nix en mode impur.
 
-[hosts/homelab-01/incus.nix](./hosts/homelab-01/incus.nix) active Incus et utilise un preseed pour déclarer le bridge, le pool de stockage et le profil `default`. Le bridge utilise le NAT Incus ; le pool est de type `dir`, sous `/var/lib/incus/storage-pools/default`. L’interface HTTPS Incus écoute sur le loopback (`127.0.0.1:8443`) et est publiée par Caddy, pas directement sur le LAN.
+[hosts/homelab-01/incus.nix](./hosts/homelab-01/incus.nix) active Incus et utilise un preseed pour déclarer le bridge, le pool de stockage `nixlab-btrfs` et le profil `default`. Le bridge utilise le NAT Incus ; le pool utilise le pilote Btrfs et une image de stockage de 8 Gio gérée par Incus, avec les fonctionnalités copy-on-write. L’interface HTTPS Incus écoute sur le loopback (`127.0.0.1:8443`) et est publiée par Caddy, pas directement sur le LAN.
 
 ### Modules des conteneurs
 
@@ -54,12 +54,12 @@ Le module nixpkgs Incus guest-agent n’est pas chargé dans LXC. Son initialisa
 
 ## 3. Réseau, accès et TLS
 
-Les valeurs du namespace `nixlab.*` comprennent le bridge `incusbr0`, le sous-réseau `10.20.10.0/24`, sa passerelle `10.20.10.1`, l’adresse `10.20.10.20` de `vault-01`, l’adresse LAN de l’hôte fournie par `NIXLAB_SSH_HOST` dans `.ssh/connections.conf` (obtenue par DHCP), le domaine `lab.qenta.fr`, le port interne Vaultwarden `8222` et l’interface Incus sur `8443`.
+Les valeurs du namespace `nixlab.*` comprennent le bridge `incusbr0`, le sous-réseau `10.20.10.0/24`, sa passerelle `10.20.10.1`, l’adresse `10.20.10.20` de `vault-01`, l’adresse LAN de l’hôte fournie par `NIXLAB_SSH_HOST` dans `.ssh/connections.conf` (obtenue par DHCP), le domaine `nixlab.qenta.fr`, le port interne Vaultwarden `8222` et l’interface Incus sur `8443`.
 
 Le pare-feu hôte autorise SSH `22`, HTTP `80`, HTTPS `443` et le port public Incus `8443`. Le bridge Incus est de confiance. Caddy écoute sur l’adresse `NIXLAB_SSH_HOST` (qui doit être réservée par DHCP), redirige l’HTTP vers HTTPS et relaie :
 
-- `https://vault.lab.qenta.fr:443` vers `10.20.10.20:8222` ;
-- `https://incus.lab.qenta.fr:8443` vers l’interface Incus sur le loopback hôte `127.0.0.1:8443`.
+- `https://vault.nixlab.qenta.fr:443` vers `10.20.10.20:8222` ;
+- `https://incus.nixlab.qenta.fr:8443` vers l’interface Incus sur le loopback hôte `127.0.0.1:8443`.
 
 Les domaines publics sont configurés avec le plugin DNS Infomaniak de Caddy et un challenge DNS ; le token est chargé depuis `/etc/nixlab/caddy.env`. L’accès HTTPS par adresse IP de l’hôte utilise `tls internal`. La validation de `deploy.sh verify` utilise `-k` pour les URLs et vérifie aussi la réponse HTTP. La racine de la CA interne peut nécessiter une installation manuelle sur les clients.
 
@@ -67,7 +67,7 @@ Le port Vaultwarden `8222` est ouvert dans le pare-feu du conteneur pour le traf
 
 ## 4. Persistance et gestion des secrets
 
-L’étape `instances` crée le volume Incus `nixlab-vaultwarden` dans le pool `default`, puis le monte dans `vault-01` à `/var/lib/vaultwarden`. Le volume survit au cycle de vie du conteneur ; ce n’est pas une sauvegarde.
+L’étape `instances` crée le volume Incus `nixlab-vaultwarden` dans le pool `nixlab-btrfs`, puis le monte dans `vault-01` à `/var/lib/vaultwarden`. Le volume survit au cycle de vie du conteneur ; ce n’est pas une sauvegarde.
 
 `deploy.sh secrets` génère un `ADMIN_TOKEN` aléatoire directement sur l’hôte s’il n’existe pas encore, le conserve dans `~/.config/nixlab/vaultwarden.env` en permissions `0600`, puis le transmet à l’instance via Incus en permissions `0600`. Le token n’est ni écrit dans le dépôt ni incorporé au store Nix. Il reste stable lors des redéploiements ; sa rotation nécessite de remplacer ce fichier et de redéployer le secret. Le token DNS Caddy est fourni séparément depuis le poste de construction dans `secrets/caddy.env` (ignoré par Git), puis transféré par SSH dans `~/.config/nixlab/caddy.env` sur l’hôte ; l’étape `host` l’installe dans `/etc/nixlab/caddy.env` en permissions `0600`. Sans ce fichier sur le poste, le setup s’arrête avant le déploiement complet.
 
@@ -79,7 +79,7 @@ Chaque script source `scripts/lab.env` relativement à son propre emplacement pu
 
 - [scripts/bootstrap-host.sh](./scripts/bootstrap-host.sh) active les fonctionnalités Nix dans la configuration utilisateur et crée au besoin la clé SSH pour les conteneurs. Il ne clone pas le dépôt et ne déploie rien.
 - [scripts/build-image.sh](./scripts/build-image.sh) construit le tarball NixOS, extrait l’archive dans un dossier `rootfs/`, prépare les métadonnées et importe l’image dans Incus sous l’alias configuré. Incus attend un répertoire extrait `rootfs/`, pas un fichier nommé `rootfs`. Le script compare le SHA-256 du tarball avec la propriété de l’image avant toute extraction ; si l’image est identique, l’extraction et l’import sont ignorés.
-- [scripts/deploy.sh](./scripts/deploy.sh) implémente les étapes `host`, `image`, `instances`, `secrets`, `configs`, `verify` et `all`. `all` exécute exactement `host → image → instances → secrets → configs → verify` et reste réservé aux installations ou déploiements complets ; pour un changement applicatif courant, lancer `configs` directement. L’étape `secrets` génère localement le token Vaultwarden si nécessaire et le copie vers l’instance.
+- [scripts/deploy.sh](./scripts/deploy.sh) implémente les étapes `host`, `image`, `instances`, `secrets`, `configs`, `verify`, et `all`. Le script de préparation SSH supprime les anciennes ressources NixLab avant le déploiement initial. `all` exécute exactement `host → image → instances → secrets → configs → verify` et reste réservé aux installations ou déploiements complets ; pour un changement applicatif courant, lancer `configs` directement. L’étape `secrets` génère localement le token Vaultwarden si nécessaire et le copie vers l’instance.
 - [scripts/lib.sh](./scripts/lib.sh) centralise journalisation, vérifications de commandes, attente de démarrage et résolution d’adresse IP Incus.
 
 `configs` construit localement le toplevel `vault-01`, copie sa clôture par SSH vers l’IP Incus, puis active `switch-to-configuration` avec `incus exec`. L’étape requiert les clés SSH configurées et le secret généré sur l’hôte doit avoir été distribué auparavant.

@@ -23,6 +23,8 @@ in
 
   time.timeZone = "Europe/Paris";
 
+  boot.supportedFilesystems = [ "btrfs" ];
+
   i18n.defaultLocale = "fr_FR.UTF-8";
   i18n.extraLocaleSettings = {
     LC_ADDRESS = "fr_FR.UTF-8";
@@ -59,6 +61,7 @@ in
   };
 
   environment.systemPackages = with pkgs; [
+    btrfs-progs
     git
     jq
   ];
