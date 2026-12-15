@@ -1,0 +1,185 @@
+[CmdletBinding()]
+param(
+    [switch]$WhatIf
+)
+
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+
+$repoDir = Split-Path -Parent $PSScriptRoot
+$connectionsPath = Join-Path $repoDir '.ssh\connections.conf'
+$caddyEnvPath = Join-Path $repoDir 'secrets\caddy.env'
+$bootstrapPath = Join-Path $PSScriptRoot 'bootstrap-windows.ps1'
+
+function Read-ConnectionConfig([string]$Path) {
+    $settings = @{}
+    foreach ($rawLine in Get-Content -LiteralPath $Path) {
+        $line = $rawLine.Trim()
+        if (-not $line -or $line.StartsWith('#')) { continue }
+        if ($line -notmatch '^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$') { continue }
+        $name, $value = $Matches[1], $Matches[2].Trim()
+        if ($value.Length -ge 2 -and (($value.StartsWith('"') -and $value.EndsWith('"')) -or ($value.StartsWith("'") -and $value.EndsWith("'")))) {
+            $value = $value.Substring(1, $value.Length - 2)
+        }
+        $settings[$name] = $value
+    }
+
+    foreach ($pass in 1..3) {
+        foreach ($name in @($settings.Keys)) {
+            $settings[$name] = [regex]::Replace([string]$settings[$name], '\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)', {
+                param($match)
+                $variable = if ($match.Groups[1].Success) { $match.Groups[1].Value } else { $match.Groups[2].Value }
+                if ($variable -eq 'HOME') { return $HOME }
+                if ($variable -eq 'REPO_DIR') { return $repoDir }
+                if ($variable -eq 'USERPROFILE') { return $env:USERPROFILE }
+                if ($settings.ContainsKey($variable)) { return [string]$settings[$variable] }
+                return $match.Value
+            })
+        }
+    }
+
+    return $settings
+}
+
+function Quote-Shell([string]$Value) {
+    $replacement = "'" + [char]34 + "'" + [char]34 + "'"
+    return "'" + $Value.Replace("'", $replacement) + "'"
+}
+
+function Invoke-Native([string]$Executable, [string[]]$Arguments, [string]$Failure) {
+    & $Executable @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "$Failure (code $LASTEXITCODE)." }
+}
+
+try {
+    if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'PowerShell 7 ou une version ultérieure est requis.' }
+    if (-not (Test-Path -LiteralPath $connectionsPath -PathType Leaf)) {
+        throw "Configuration absente : $connectionsPath. Copiez .ssh/connections.conf.example puis renseignez-la."
+    }
+    if (-not (Test-Path -LiteralPath $caddyEnvPath -PathType Leaf) -or (Get-Item -LiteralPath $caddyEnvPath).Length -eq 0) {
+        throw "Le secret Caddy local est absent ou vide : $caddyEnvPath. Le déploiement complet nécessite le vrai token DNS-01."
+    }
+    $caddyEnv = Get-Content -LiteralPath $caddyEnvPath -Raw
+    if ($caddyEnv -notmatch '(?m)^INFOMANIAK_API_TOKEN=\S+' -or $caddyEnv -match '(?i)remplacer-par') {
+        throw "Le fichier $caddyEnvPath ne contient pas de token Infomaniak valide. Aucun secret n’a été affiché."
+    }
+
+    $cfg = Read-ConnectionConfig $connectionsPath
+    foreach ($required in 'NIXLAB_SSH_HOST', 'NIXLAB_REMOTE_REPO_DIR', 'NIXLAB_GIT_REMOTE_URL') {
+        if ([string]::IsNullOrWhiteSpace([string]$cfg[$required]) -or $cfg[$required] -match 'REMPLACER-PAR') {
+            throw "Valeur manquante ou à remplacer dans connections.conf : $required"
+        }
+    }
+
+    $ssh = (Get-Command ssh -ErrorAction Stop).Source
+    $scp = (Get-Command scp -ErrorAction Stop).Source
+    $git = (Get-Command git -ErrorAction Stop).Source
+    $sshHost = [string]$cfg.NIXLAB_SSH_HOST
+    $sshUser = if ($cfg.NIXLAB_SSH_USER) { [string]$cfg.NIXLAB_SSH_USER } else { 'admin' }
+    $sshPort = if ($cfg.NIXLAB_SSH_PORT) { [string]$cfg.NIXLAB_SSH_PORT } else { '22' }
+    $remoteRepo = [string]$cfg.NIXLAB_REMOTE_REPO_DIR
+    $identity = if ($cfg.NIXLAB_SSH_IDENTITY_FILE) { [string]$cfg.NIXLAB_SSH_IDENTITY_FILE } else { Join-Path $HOME '.ssh\nixlab_ed25519' }
+    $publicKey = if ($cfg.NIXLAB_SSH_PUBLIC_KEY_FILE) { [string]$cfg.NIXLAB_SSH_PUBLIC_KEY_FILE } else { "$identity.pub" }
+    $operatorKeyRemote = if ($cfg.NIXLAB_OPERATOR_PUBLIC_KEY_FILE) { [string]$cfg.NIXLAB_OPERATOR_PUBLIC_KEY_FILE } else { "$remoteRepo/.ssh/operator_authorized_keys.pub" }
+    $target = "${sshUser}@${sshHost}"
+    $plan = @'
+Cette opération va :
+  1. configurer et vérifier l'accès SSH Windows ;
+  2. transférer la clé publique opérateur et le secret Caddy vers le clone distant ;
+  3. vérifier et mettre à jour le clone distant sans écraser ses changements ;
+  4. exécuter bootstrap-host.sh puis deploy.sh all (modifications NixOS/Incus).
+Le dépôt local doit être propre, publié et synchronisé. Aucun secret ne sera affiché.
+'@
+    if ($WhatIf) {
+        Write-Host "Plan (aucune commande SSH ne sera exécutée) :`n$plan"
+        return
+    }
+
+    $branch = (& $git -C $repoDir branch --show-current).Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $branch) { throw 'Impossible de déterminer la branche Git locale.' }
+    $status = @(& $git -C $repoDir status --porcelain)
+    if ($LASTEXITCODE -ne 0) { throw "Impossible de vérifier l’état Git local." }
+    if ($status.Count -gt 0) { throw 'Le dépôt local contient des changements non commités. Committez-les avant le setup.' }
+    $upstream = (& $git -C $repoDir rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>$null)
+    if ($LASTEXITCODE -ne 0 -or -not $upstream) { throw 'La branche locale doit suivre une branche distante avant le setup.' }
+    Invoke-Native $git @('-C', $repoDir, 'fetch', '--quiet', 'origin', $branch) 'Échec de la mise à jour des références Git distantes'
+    $countsOutput = @(& $git -C $repoDir rev-list --left-right --count "$branch...$upstream")
+    if ($LASTEXITCODE -ne 0) { throw 'Impossible de comparer la branche locale à son upstream.' }
+    $counts = ($countsOutput -join ' ').Trim() -split '\s+'
+    if ($counts.Count -ne 2 -or [int]$counts[0] -ne 0 -or [int]$counts[1] -ne 0) {
+        throw "La branche locale doit être publiée et à jour avec son upstream (écart détecté : $($counts -join ' '))."
+    }
+    $expectedCommit = (& $git -C $repoDir rev-parse HEAD).Trim()
+    if ($LASTEXITCODE -ne 0) { throw 'Impossible de lire le commit local.' }
+    if (-not (Test-Path -LiteralPath $identity -PathType Leaf) -or -not (Test-Path -LiteralPath $publicKey -PathType Leaf)) {
+        throw "Clé SSH dédiée absente : lancez d’abord bootstrap-windows.ps1."
+    }
+
+    $confirmation = Read-Host "Pour confirmer la préparation de l’hôte et le déploiement complet, saisissez DEPLOY"
+    if ($confirmation -cne 'DEPLOY') {
+        Write-Host "Opération annulée ; aucune commande distante n’a été exécutée." -ForegroundColor Yellow
+        return
+    }
+
+    $pwsh = (Get-Command pwsh -ErrorAction Stop).Source
+    Invoke-Native $pwsh @('-NoProfile', '-File', $bootstrapPath) 'Échec du bootstrap Windows SSH'
+
+    $remoteRepoQ = Quote-Shell $remoteRepo
+    $operatorKeyQ = Quote-Shell $operatorKeyRemote
+    $stageDir = '.nixlab-setup'
+    $stageConfig = "$stageDir/connections.conf"
+    $stagePublicKey = "$stageDir/operator.pub"
+    $stageCaddy = "$stageDir/caddy.env"
+    $sshBase = @('-i', $identity, '-p', $sshPort, '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10')
+    $scpBase = @('-i', $identity, '-P', $sshPort, '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10')
+
+    $remotePreflight = @(
+        'set -euo pipefail',
+        "repo=$(Quote-Shell $remoteRepo)",
+        "expected=$(Quote-Shell $expectedCommit)",
+        "branch=$(Quote-Shell $branch)",
+        'test -d "$repo/.git" || { echo "Clone Git distant absent." >&2; exit 20; }',
+        'actual_branch=$(git -C "$repo" branch --show-current)',
+        '[ "$actual_branch" = "$branch" ] || { echo "Branche distante incorrecte." >&2; exit 21; }',
+        '[ -z "$(git -C "$repo" status --porcelain)" ] || { echo "Clone distant modifié, arrêt sans écrasement." >&2; exit 22; }',
+        'git -C "$repo" pull --ff-only',
+        '[ "$(git -C "$repo" rev-parse HEAD)" = "$expected" ] || { echo "Commit distant différent du commit local publié." >&2; exit 23; }'
+    ) -join "`n"
+    $gitShellPrefix = "nix --extra-experimental-features 'nix-command flakes' shell nixpkgs#git -c bash -c "
+    $remoteCommand = $gitShellPrefix + (Quote-Shell $remotePreflight)
+    Invoke-Native -Executable $ssh -Arguments (@($sshBase) + @($target, $remoteCommand)) -Failure 'Échec de la vérification et mise à jour du clone distant'
+
+    $createStage = "set -eu; umask 077; mkdir -p ~/$stageDir; chmod 700 ~/$stageDir"
+    Invoke-Native -Executable $ssh -Arguments (@($sshBase) + @($target, $createStage)) -Failure 'Échec de la création du répertoire temporaire distant'
+    try {
+        Invoke-Native -Executable $scp -Arguments (@($scpBase) + @($connectionsPath, "${target}:$stageConfig")) -Failure 'Échec du transfert de la configuration SSH'
+        Invoke-Native -Executable $scp -Arguments (@($scpBase) + @($publicKey, "${target}:$stagePublicKey")) -Failure 'Échec du transfert de la clé publique opérateur'
+        Invoke-Native -Executable $scp -Arguments (@($scpBase) + @($caddyEnvPath, "${target}:$stageCaddy")) -Failure 'Échec du transfert du secret Caddy'
+
+        $prepareRemote = "set -eu; mkdir -p $remoteRepoQ/.ssh `$(dirname $operatorKeyQ) $remoteRepoQ/secrets; chmod 700 $remoteRepoQ/.ssh; install -m 600 ~/$stageConfig $remoteRepoQ/.ssh/connections.conf; install -m 644 ~/$stagePublicKey $operatorKeyQ; install -m 600 ~/$stageCaddy $remoteRepoQ/secrets/caddy.env; rm -rf ~/$stageDir"
+        Invoke-Native -Executable $ssh -Arguments (@($sshBase) + @($target, $prepareRemote)) -Failure 'Échec de la préparation des fichiers distants'
+    } finally {
+        $cleanupRemote = "rm -rf ~/$stageDir"
+        & $ssh @($sshBase + @($target, $cleanupRemote)) 2>$null
+    }
+
+    $remoteScript = @'
+set -euo pipefail
+repo=__REMOTE_REPO__
+cd "$repo"
+printf '\n=== Préparation de l’hôte ===\n'
+./scripts/bootstrap-host.sh
+printf '\n=== Déploiement complet ===\n'
+./scripts/deploy.sh all
+'@
+    $remoteScript = $remoteScript.Replace('__REMOTE_REPO__', $remoteRepoQ)
+    Invoke-Native -Executable $ssh -Arguments (@('-t') + $sshBase + @($target, ($gitShellPrefix + (Quote-Shell $remoteScript)))) -Failure 'Échec du setup ou du déploiement distant'
+
+    $markerPath = Join-Path $repoDir '.ssh\setup-success'
+    $markerContent = "Setup et déploiement complets réussis.`nCommit : $expectedCommit`nHôte : $sshHost`nVérifié le : $(Get-Date -Format 'yyyy-MM-ddTHH:mm:ssK')`n"
+    [System.IO.File]::WriteAllText($markerPath, $markerContent, [System.Text.UTF8Encoding]::new($false))
+    Write-Host 'Setup et déploiement terminés avec succès.' -ForegroundColor Green
+} catch {
+    Write-Error "Setup interrompu : $($_.Exception.Message)"
+    exit 1
+}
