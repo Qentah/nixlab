@@ -103,7 +103,7 @@ step_instances() {
   wait_instance "$VAULT_INSTANCE"
 
   log "instance créée. IP :"
-  log "  $VAULT_INSTANCE = $(incus_instance_ip "$VAULT_INSTANCE")"
+  log "  $VAULT_INSTANCE = $(require_instance_ip "$VAULT_INSTANCE")"
 }
 
 # ============================================================================
@@ -111,22 +111,25 @@ step_configs() {
   require_cmd jq
   cd "$REPO_DIR"
 
+  [ -r "$NIXLAB_AUTHORIZED_KEYS_FILE" ] || die "fichier de clés publiques absent sur l'hôte : exécuter scripts/bootstrap-host.sh"
+  [ -r "$NIXLAB_CONTAINER_SSH_KEY_FILE" ] || die "clé privée SSH absente sur l'hôte : exécuter scripts/bootstrap-host.sh"
+  chmod 600 "$NIXLAB_CONTAINER_SSH_KEY_FILE"
+  # NIX_SSHOPTS configure ssh sans ajouter d'option non reconnue à l'URI Nix.
+  export NIX_SSHOPTS="-i $NIXLAB_CONTAINER_SSH_KEY_FILE -p $NIXLAB_CONTAINER_SSH_PORT"
+
   deploy_one() { # deploy_one <flakename> <instance> <ip>
     local flake="$1" inst="$2" ip="$3"
     [ -n "$ip" ] || die "pas d IP pour $inst — instance démarrée ?"
     log "build du toplevel $flake…"
-    nix build --print-build-logs ".#nixosConfigurations.$flake.config.system.build.toplevel"
+    NIXLAB_CONTAINER_SSH_PUBLIC_KEY_FILE="$NIXLAB_AUTHORIZED_KEYS_FILE" \
+      nix build --impure --print-build-logs ".#nixosConfigurations.$flake.config.system.build.toplevel"
     local toplevel
     toplevel="$(readlink -f result)"
     log "copie de la clôture vers $inst ($ip)…"
     # Known_hosts : ajouter l hôte s il est inconnu (première fois).
-    if ! ssh-keygen -F "$ip" >/dev/null 2>&1; then
-      ssh-keyscan -H "$ip" >> "$HOME/.ssh/known_hosts" 2>/dev/null || true
+    if ! ssh-keygen -F "[$ip]:$NIXLAB_CONTAINER_SSH_PORT" >/dev/null 2>&1; then
+      ssh-keyscan -p "$NIXLAB_CONTAINER_SSH_PORT" -H "$ip" >> "$HOME/.ssh/known_hosts" 2>/dev/null || true
     fi
-    # Pas de « ?identity-file=… » dans l URI : ce n est pas un réglage nix
-    # (warning « unknown setting »). ssh prend la clé par défaut
-    # ~/.ssh/id_ed25519 (générée par bootstrap-host.sh, autorisée pour root
-    # par container-base).
     nix copy --to "ssh://root@$ip" "$toplevel"
 
     log "bascule de $inst vers la nouvelle configuration…"
@@ -138,7 +141,7 @@ step_configs() {
   }
 
   local vault_ip
-  vault_ip="$(incus_instance_ip "$VAULT_INSTANCE")"
+  vault_ip="$(require_instance_ip "$VAULT_INSTANCE")"
 
   deploy_one vault-01  "$VAULT_INSTANCE" "$vault_ip"
 
@@ -205,11 +208,15 @@ step_verify() {
   log "service Caddy sur l'hôte :"
   systemctl is-active caddy 2>/dev/null || true
 
-  # Vaultwarden accessible directement sur son IP de bridge.
-  log "curl http://$VAULT_IP:$VAULTWARDEN_PORT/ (attendu : 200)…"
-  curl -fsS --max-time 10 "http://$VAULT_IP:$VAULTWARDEN_PORT/" >/dev/null \
-    && log "Vaultwarden OK ($VAULT_IP)" \
-    || die "Vaultwarden inaccessible sur $VAULT_IP:$VAULTWARDEN_PORT"
+  # Vérifie que l'adresse réellement attribuée correspond à l'adresse statique du flake.
+  local vault_ip
+  vault_ip="$(require_instance_ip "$VAULT_INSTANCE")"
+  [ "$vault_ip" = "$VAULT_IP" ] || die "$VAULT_INSTANCE utilise $vault_ip au lieu de l'adresse configurée $VAULT_IP"
+
+  log "curl http://$vault_ip:$VAULTWARDEN_PORT/ (attendu : 200)…"
+  curl -fsS --max-time 10 "http://$vault_ip:$VAULTWARDEN_PORT/" >/dev/null \
+    && log "Vaultwarden OK ($vault_ip)" \
+    || die "Vaultwarden inaccessible sur $vault_ip:$VAULTWARDEN_PORT"
 
   # Caddy sur l'hôte expose Vaultwarden en HTTPS sur le port 443
   # (certificat auto-signé → -k pour ignorer la vérification).

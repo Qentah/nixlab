@@ -91,13 +91,13 @@ source de vérité pour les étapes et leur ordre ; consulte son aide et son
   fichier local ignoré `.ssh/connections.conf`, s’il existe. C’est la source
   effective des valeurs ; ne jamais afficher son contenu ni recopier ses
   valeurs dans le dépôt. `.ssh/connections.conf.example` est uniquement un
-  gabarit à copier et adapter si le fichier réel est absent. Les noms des
-  variables du gabarit sont `NIXLAB_SSH_HOST`, `NIXLAB_SSH_USER`,
-  `NIXLAB_SSH_PASSWORD` et `NIXLAB_SSH_PORT` ; les valeurs par défaut
-  documentées dans `README.md` sont l’utilisateur `admin`, le mot de passe
-  `admin` et le port `22`. Utiliser les vraies valeurs locales sans les
-  imprimer ; saisir le mot de passe uniquement à l’invite SSH si nécessaire.
-  Puis **ouvrir une session SSH interactive** avec ces paramètres sur l’hôte
+  gabarit à copier et adapter si le fichier réel est absent. Il décrit
+  `NIXLAB_SSH_HOST`, `NIXLAB_SSH_USER`, `NIXLAB_SSH_PASSWORD`,
+  `NIXLAB_SSH_PORT` et les chemins des clés locales. Les clés privées ne
+  doivent jamais être copiées vers le dépôt ou une CI ; un transfert de clé
+  publique se fait explicitement. Les scripts ne réinjectent pas le mot de
+  passe dans SSH : le saisir uniquement à l’invite si nécessaire. Puis
+  **ouvrir une session SSH interactive** avec ces paramètres sur l’hôte
   Nix. Cette session permet aux scripts de demander `sudo` lorsque nécessaire.
 4. **Mettre à jour le clone sur l’hôte**, dans son répertoire existant :
 

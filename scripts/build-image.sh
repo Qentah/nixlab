@@ -30,10 +30,13 @@ require_cmd nix
 require_cmd incus
 require_cmd tar
 
+[ -r "$NIXLAB_AUTHORIZED_KEYS_FILE" ] || die "fichier de clés publiques absent : lancer scripts/bootstrap-host.sh après scripts/provision-ssh.sh"
+export NIXLAB_CONTAINER_SSH_PUBLIC_KEY_FILE="$NIXLAB_AUTHORIZED_KEYS_FILE"
+
 cd "$REPO_DIR"
 
 log "évaluation + construction de l image de base (peut prendre plusieurs minutes)…"
-nix build --print-build-logs ".#nixosConfigurations.nixlab-base.config.system.build.tarball"
+nix build --impure --print-build-logs ".#nixosConfigurations.nixlab-base.config.system.build.tarball"
 
 TARBALL_DIR="$(readlink -f result)"
 # L'archive se trouve dans le sous-dossier « tarball/ » du résultat.

@@ -43,6 +43,14 @@ incus_instance_ip() { # incus_instance_ip <nom>
         | .[0] // empty' 2>/dev/null || true
 }
 
+# Exige une adresse IPv4 globale pour une instance, avec un diagnostic commun.
+require_instance_ip() { # require_instance_ip <nom>
+  local name="$1" ip
+  ip="$(incus_instance_ip "$name")"
+  [ -n "$ip" ] || die "pas d'adresse IPv4 globale pour $name — instance démarrée ?"
+  printf '%s\n' "$ip"
+}
+
 # Clé publique age (ligne « # public key: … » du fichier de clé). Affiche
 # simplement la valeur (vide si absente) ; l appelant décide de mourir ou non.
 age_pub() { # age_pub

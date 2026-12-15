@@ -5,9 +5,12 @@
 
 let
   cfg = config.nixlab;
-
-  # Clé publique SSH de l'opérateur (voir .ssh/connections.conf sur l'hôte).
-  sshPubKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBikcQgVrBUC6XKpXm5JohbyCqkQsrCFQDNy/UdaAKJ1 admin@homelab-01";
+  sshPublicKeyFile = builtins.getEnv "NIXLAB_CONTAINER_SSH_PUBLIC_KEY_FILE";
+  sshPublicKeys =
+    if sshPublicKeyFile == "" then
+      throw "NIXLAB_CONTAINER_SSH_PUBLIC_KEY_FILE doit désigner les clés publiques SSH locales (évaluation avec --impure)"
+    else
+      lib.filter (key: key != "") (lib.splitString "\n" (builtins.readFile sshPublicKeyFile));
 in
 {
   # Le service register-nix-paths (injecté par lxc-container.nix) charge le
@@ -26,10 +29,10 @@ in
   users.users.${cfg.adminUser} = {
     isNormalUser = true;
     extraGroups = [ "wheel" ];
-    openssh.authorizedKeys.keys = [ sshPubKey ];
+    openssh.authorizedKeys.keys = sshPublicKeys;
   };
 
-  users.users.root.openssh.authorizedKeys.keys = [ sshPubKey ];
+  users.users.root.openssh.authorizedKeys.keys = sshPublicKeys;
 
   security.sudo.extraConfig = "%wheel ALL=(ALL:ALL) NOPASSWD: ALL";
 

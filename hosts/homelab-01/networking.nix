@@ -2,8 +2,11 @@
 # passerelle 10.64.1.254. Le bridge « incusbr0 » (10.20.10.0/24) est créé
 # et géré par Incus (voir incus.nix) — il ne doit pas être touché par
 # NetworkManager.
-{ ... }:
+{ config, ... }:
 
+let
+  cfg = config.nixlab;
+in
 {
   networking.networkmanager.enable = true;
 
@@ -11,7 +14,7 @@
   networking.interfaces.ens18 = {
     useDHCP = false;
     ipv4.addresses = [{
-      address = "10.64.1.202";
+      address = cfg.network.hostLanIp;
       prefixLength = 16;
     }];
   };

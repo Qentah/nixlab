@@ -20,13 +20,25 @@ else
   log "experimental-features déjà aktif (~/.config/nix/nix.conf)"
 fi
 
-# --- 2. Clé SSH ed25519 (déjà présente sur l hôte actuel) ---
-if [ ! -f "$HOME/.ssh/id_ed25519" ]; then
-  ssh-keygen -t ed25519 -N '' -C "admin@homelab-01" -f "$HOME/.ssh/id_ed25519"
-  log "clé SSH générée : $HOME/.ssh/id_ed25519.pub"
+# --- 2. Clé SSH hôte → conteneurs ---
+if [ ! -f "$NIXLAB_CONTAINER_SSH_KEY_FILE" ]; then
+  mkdir -p "$(dirname "$NIXLAB_CONTAINER_SSH_KEY_FILE")"
+  ssh-keygen -t ed25519 -N '' -C "admin@homelab-01-containers" -f "$NIXLAB_CONTAINER_SSH_KEY_FILE"
+  log "clé SSH conteneurs générée"
 else
-  log "clé SSH déjà présente"
+  log "clé SSH conteneurs déjà présente"
 fi
+
+[ -r "$NIXLAB_CONTAINER_SSH_PUBLIC_KEY_FILE" ] \
+  || die "clé publique SSH conteneurs absente : $NIXLAB_CONTAINER_SSH_PUBLIC_KEY_FILE"
+[ -r "$NIXLAB_OPERATOR_PUBLIC_KEY_FILE" ] \
+  || die "clé publique opérateur absente : exécuter scripts/provision-ssh.sh depuis le poste de développement"
+mkdir -p "$(dirname "$NIXLAB_AUTHORIZED_KEYS_FILE")"
+cat "$NIXLAB_CONTAINER_SSH_PUBLIC_KEY_FILE" "$NIXLAB_OPERATOR_PUBLIC_KEY_FILE" \
+  | awk '!seen[$0]++' > "$NIXLAB_AUTHORIZED_KEYS_FILE.tmp"
+mv "$NIXLAB_AUTHORIZED_KEYS_FILE.tmp" "$NIXLAB_AUTHORIZED_KEYS_FILE"
+chmod 644 "$NIXLAB_AUTHORIZED_KEYS_FILE"
+log "clés publiques prêtes pour les conteneurs"
 
 # --- 3. Clé age pour SOPS ---
 mkdir -p "$(dirname "$AGE_KEYFILE")"
@@ -39,7 +51,8 @@ if [ ! -f "$AGE_KEYFILE" ]; then
 else
   log "clé age déjà présente ($AGE_KEYFILE)"
   PUB="$(age_pub)"
-  EXPECTED="age1h4q8w3syxfmawz78s7rrft659zzqfx5awtren8a0290vrjqzfypqqqpgt5"
+  EXPECTED="$(sed -n 's/^[[:space:]]*age:[[:space:]]*//p' "$REPO_DIR/.sops.yaml" | head -1)"
+  [ -n "$EXPECTED" ] || die "aucune clé age trouvée dans .sops.yaml"
   if [ "$PUB" != "$EXPECTED" ]; then
     log "⚠ clé age locale ($PUB) ≠ clé attendue par .sops.yaml ($EXPECTED)"
   fi
