@@ -149,7 +149,6 @@ modules/common.nix (nixlab.*)
 | `network.subnet` / `prefixLength` | `10.20.10.0/24` / `24` |
 | `network.gateway` | `10.20.10.1` |
 | `network.vaultIp` | `10.20.10.20` |
-| `network.dnsServers` | `[ "10.64.1.254" ]` (DNS conteneurs, statique) |
 | `network.hostLanIp` | `$NIXLAB_SSH_HOST` (impur, depuis `.ssh/connections.conf`) |
 | `instances.vault` | `vault-01` |
 | `image.alias` | `nixlab-nixos` |
@@ -192,6 +191,9 @@ secrets/caddy.env.example          Exemple sans secret du token DNS Caddy
 ```
 
 - `hardware-configuration.nix` est généré : ne jamais l'éditer manuellement.
+- Aucune adresse DNS n'est codée en dur : `vault-01` (IP statique) utilise comme
+  DNS la passerelle du pont Incus, c'est-à-dire le dnsmasq que le DHCP du pont
+  distribue aux conteneurs en DHCP (`containers/base`).
 - Hypothèses matérielles propres à cette machine : GRUB `/dev/sda`, NAT `ens18`.
 - `TRUSTED_PROXIES` dans `containers/vaultwarden/configuration.nix` recopie des
   valeurs réseau existant dans `common.nix` : duplication connue, à dériver de

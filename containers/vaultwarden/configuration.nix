@@ -63,7 +63,9 @@ in
     networkConfig = {
       Address = [ "${cfg.network.vaultIp}/${toString cfg.network.prefixLength}" ];
       Gateway = cfg.network.gateway;
-      DNS = cfg.network.dnsServers;
+      # Le dnsmasq du pont Incus (passerelle) est le DNS que le DHCP du pont
+      # distribue : aucune adresse DNS n'est codée en dur.
+      DNS = [ cfg.network.gateway ];
     };
   };
 

@@ -47,11 +47,6 @@ in
         default = "10.20.10.20";
         description = "Adresse IPv4 fixe de l'instance vault-01.";
       };
-      dnsServers = lib.mkOption {
-        type = lib.types.listOf lib.types.str;
-        default = [ "10.64.1.254" ];
-        description = "Serveurs DNS des conteneurs (statique) ; distincts du DNS hôte reçu par DHCP.";
-      };
       hostLanIp = lib.mkOption {
         type = lib.types.str;
         default = builtins.getEnv "NIXLAB_SSH_HOST";
