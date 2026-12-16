@@ -248,6 +248,28 @@ latest_prefixed_snapshot() {
   printf '%s\n' "$latest"
 }
 
+# Exporte un snapshot de volume custom vers une archive tar non compressée.
+# Incus 7 n'a pas d'export direct d'un snapshot (seul le volume entier
+# s'exporte) : copie le snapshot dans un volume temporaire, exporte ce volume
+# (--volume-only, sans compression) puis supprime le volume temporaire.
+export_snapshot_archive() { # export_snapshot_archive <snapshot> <fichier>
+  local snap="$1" outfile="$2"
+  local tmpvol="nixlab-export-$$-$RANDOM"
+  local rc=0
+
+  if ! incus storage volume copy "${POOL}/${VOLUME_NAME}/${snap}" "${POOL}/${tmpvol}"; then
+    die "échec de la copie du snapshot $snap vers le volume temporaire $tmpvol"
+  fi
+  if ! incus storage volume export "$POOL" "$tmpvol" "$outfile" \
+      --compression none --volume-only --force; then
+    rc=1
+  fi
+  if ! incus storage volume delete "$POOL" "$tmpvol"; then
+    log_warn "échec de suppression du volume temporaire $tmpvol (à supprimer manuellement)"
+  fi
+  [ "$rc" -eq 0 ] || die "échec de l'export du snapshot $snap vers $outfile"
+}
+
 # Attend que le service vaultwarden soit actif dans l'instance.
 wait_vaultwarden_active() { # wait_vaultwarden_active <timeout_s>
   local timeout="${1:-60}" waited=0
@@ -534,7 +556,7 @@ cmd_export_daily() {
   trap "rm -rf -- '$tmpdir'" EXIT
 
   log "export du snapshot $snap vers $archive (archive full autonome)…"
-  incus storage volume snapshot export "$POOL" "$VOLUME_NAME" "$snap" "$tmpdir/volume.tar"
+  export_snapshot_archive "$snap" "$tmpdir/volume.tar"
 
   log "compression zstd…"
   zstd -q -T0 -o "$tmpdir/volume.tar.zst" "$tmpdir/volume.tar"
@@ -614,7 +636,7 @@ cmd_drill() { # cmd_drill [snapshot]
   mkdir -p "$tmpdir/extract"
 
   log "drill : export du snapshot $snap (lecture seule)…"
-  incus storage volume snapshot export "$POOL" "$VOLUME_NAME" "$snap" "$tmpdir/export.tar"
+  export_snapshot_archive "$snap" "$tmpdir/export.tar"
 
   log "drill : extraction de l'archive…"
   tar -xf "$tmpdir/export.tar" -C "$tmpdir/extract"
