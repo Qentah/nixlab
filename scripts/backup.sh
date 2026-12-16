@@ -227,10 +227,12 @@ backup_state_set() { # backup_state_set <clé> <valeur>
   fi
 }
 
-# Liste les noms de snapshots du volume (un par ligne).
+# Liste les noms de snapshots du volume (un par ligne, sans préfixe volume).
+# Le JSON d'Incus renvoie « <volume>/<snapshot> » (ex. « vault/snap ») : on
+# retire ce préfixe pour n'exposer que le nom du snapshot.
 list_volume_snapshots() {
   incus storage volume snapshot list "$POOL" "$VOLUME_NAME" --format json \
-    | jq -r '.[] | .name'
+    | jq -r --arg prefix "${VOLUME_NAME}/" '.[] | .name | ltrimstr($prefix)'
 }
 
 # Dernier snapshot correspondant à SNAPSHOT_PREFIX (tri lexicographique UTC).
