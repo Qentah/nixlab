@@ -1,0 +1,769 @@
+#!/usr/bin/env bash
+# Sauvegardes de Vaultwarden :
+#   - snapshot froid horaire local du volume Btrfs (service arrêté → sync →
+#     snapshot COW → redémarrage systématique, rétention 7 j = 168) ;
+#   - export complet quotidien chiffré (age) du dernier snapshot vers le
+#     stockage LAN (SMB3/FTP via rclone, 7 jours en full) et le WebDAV distant
+#     (2 jours), chaque archive étant autonome (pas d'incrémental hors hôte) ;
+#   - restauration locale explicite et drill d'intégrité non destructif.
+#
+# Sous-commandes :
+#   snapshot           snapshot froid horaire
+#   list               liste les snapshots locaux du volume Vaultwarden
+#   export-daily       archive full chiffrée du dernier snapshot vers LAN + WebDAV
+#   drill [snapshot]   vérifie l'intégrité SQLite d'un snapshot (non destructif)
+#   restore <snapshot> restaure le volume depuis un snapshot (destructif, explicite)
+#   restore-archive <lan|webdav|fichier> [clé-privée-SSH|age] [dossier-sortie]
+#                      vérifie/restaure une archive full hors site (drill hors site)
+#   help
+#
+# L'état non secret des derniers succès est consigné dans
+# /var/lib/nixlab/backup-state.env (écrit atomiquement, lu par deploy.sh verify).
+#
+# Deux modes d'exécution :
+#   - dépôt : `bash scripts/backup.sh <cmd>` (source lab.env + lib.sh) ;
+#   - paquet Nix `nixlab-vault-backup` (hosts/homelab-01/backup.nix) : les
+#     constantes nixlab.* sont injectées en variables d'environnement
+#     (NIXLAB_BACKUP_PACKAGED=1), lib.sh et ce fichier sont sourcés par le wrapper.
+#
+# Configuration hors site dans /etc/nixlab/backup.env (0600 root, jamais Git) :
+#   NIXLAB_LAN_PATH=lan:nixlab/vaultwarden      chemin rclone du stockage LAN
+#   NIXLAB_WEBDAV_PATH=webdav:nixlab/vaultwarden chemin rclone du WebDAV distant
+#   RCLONE_CONFIG=/etc/nixlab/rclone.conf       remotes lan: et webdav: (0600)
+#   # NIXLAB_AGE_RECIPIENT=…                   surcharge optionnelle (clé SSH,
+#                                               age1… ou fichier de destinataires)
+# Destinataire par défaut : /etc/nixlab/age-recipient.pub = clé PUBLIQUE SSH de
+# l'opérateur, copiée par setup.ps1 puis installée par deploy.sh host (jamais
+# dans Git ni en dur dans le dépôt).
+#
+# Aucun secret n'est journalisé. Aucun rollback automatique : `restore` est une
+# action opérateur explicite ; en cas d'échec, l'état est laissé tel quel et
+# l'erreur est visible (exit non nul).
+set -euo pipefail
+
+LOG_PREFIX="${LOG_PREFIX:-backup}"
+
+# Mode dépôt uniquement : dériver les constantes du flake + helpers partagés.
+# En mode empaqueté, le wrapper Nix fournit les variables et source déjà lib.sh.
+if [ "${NIXLAB_BACKUP_PACKAGED:-0}" != "1" ]; then
+  _backup_scripts_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  # shellcheck source=/dev/null
+  . "${_backup_scripts_dir}/lab.env"
+  # shellcheck source=/dev/null
+  . "${_SCRIPTS_DIR}/lib.sh"
+  unset _backup_scripts_dir
+fi
+
+# Fichier d'environnement hors site (lecture root : CLI via sudo ou unité systemd).
+_BACKUP_ENV_FILE="${NIXLAB_BACKUP_ENV_FILE:-/etc/nixlab/backup.env}"
+if [ -r "$_BACKUP_ENV_FILE" ]; then
+  set -a
+  # shellcheck source=/dev/null
+  . "$_BACKUP_ENV_FILE"
+  set +a
+fi
+
+# Configuration rclone (remotes lan: et webdav:), destinataire public SSH
+# provisionné et état non secret des derniers succès (lu par deploy.sh verify).
+_RCLONE_CONFIG="${RCLONE_CONFIG:-/etc/nixlab/rclone.conf}"
+_BACKUP_RECIPIENT_FILE="${NIXLAB_AGE_RECIPIENT_FILE:-/etc/nixlab/age-recipient.pub}"
+_BACKUP_STATE_FILE="${NIXLAB_BACKUP_STATE_FILE:-/var/lib/nixlab/backup-state.env}"
+
+# ----------------------------------------------------------------------------
+# Helpers locaux
+# ----------------------------------------------------------------------------
+
+usage() {
+  cat <<'USAGE'
+Usage : nixlab-vault-backup <sous-commande>
+
+  snapshot             snapshot froid horaire du volume Vaultwarden (Btrfs COW)
+  list                 liste les snapshots locaux du volume
+  export-daily         archive full chiffrée du dernier snapshot vers le stockage
+                       LAN (rétention 7) et le WebDAV distant (rétention 2) ;
+                       refuse un snapshot plus vieux que MAX_SNAPSHOT_AGE
+  drill [snapshot]     vérifie l'intégrité SQLite d'un snapshot sans toucher à la prod
+  restore <snapshot>   restaure le volume Vaultwarden depuis un snapshot (destructif)
+  restore-archive <lan|webdav|fichier> [clé-privée-SSH|age] [dossier-sortie]
+                       télécharge/vérifie (SHA-256), déchiffre age, décompresse zstd,
+                       extrait et contrôle l'intégrité SQLite (drill hors site) ;
+                       avec dossier-sortie, y dépose volume.tar (0600) pour import
+  help                 affiche cette aide
+
+Variables requises (dérivées de nixlab.* via lab.env ou injectées par le paquet
+Nix) : POOL, VOLUME_NAME, VAULT_INSTANCE, VAULT_IP, VAULTWARDEN_PORT,
+SNAPSHOT_PREFIX, FULL_PREFIX, LOCAL_KEEP, LAN_KEEP, WEBDAV_KEEP,
+MAX_SNAPSHOT_AGE, MAX_ARCHIVE_AGE.
+Hors site : /etc/nixlab/backup.env (NIXLAB_LAN_PATH, NIXLAB_WEBDAV_PATH,
+RCLONE_CONFIG, surcharge optionnelle NIXLAB_AGE_RECIPIENT) et
+/etc/nixlab/rclone.conf.
+Destinataire de chiffrement par défaut : /etc/nixlab/age-recipient.pub (clé
+PUBLIQUE SSH de l'opérateur, copiée par setup.ps1 puis provisionnée par
+deploy.sh host — jamais dans Git). Surcharge possible via NIXLAB_AGE_RECIPIENT
+(clé publique SSH « ssh-ed25519 AAAA… », clé age1… ou fichier de destinataires).
+La clé PRIVÉE correspondante n'est jamais stockée sur l'hôte : la fournir via
+le 2e argument de restore-archive ou la variable NIXLAB_AGE_IDENTITY_FILE.
+USAGE
+}
+
+# Exige une variable non vide (échec bruyant, jamais de défaut recopié).
+require_var() { # require_var <NOM>
+  local name="$1"
+  if [ -z "${!name:-}" ]; then
+    die "variable requise absente : $name"
+  fi
+}
+
+# Exige un entier positif (rétentions, etc.).
+require_positive_int() { # require_positive_int <NOM> <valeur>
+  local name="$1" value="$2"
+  case "$value" in
+    ''|*[!0-9]*) die "$name doit être un entier positif (reçu : « $value »)" ;;
+  esac
+  [ "$value" -ge 1 ] || die "$name doit être supérieur ou égal à 1 (reçu : $value)"
+}
+
+# Convertit un nom de snapshot horodaté « ${SNAPSHOT_PREFIX}-AAAAMMJJTHHMMSSZ »
+# en epoch UTC (échec si le nom ne suit pas ce format).
+snapshot_epoch() { # snapshot_epoch <nom>
+  local name="$1" ts re
+  [[ "$name" == "${SNAPSHOT_PREFIX}-"* ]] || return 1
+  ts="${name#"${SNAPSHOT_PREFIX}-"}"
+  re='^([0-9]{4})([0-9]{2})([0-9]{2})T([0-9]{2})([0-9]{2})([0-9]{2})Z$'
+  [[ "$ts" =~ $re ]] || return 1
+  date -u -d "${BASH_REMATCH[1]}-${BASH_REMATCH[2]}-${BASH_REMATCH[3]} ${BASH_REMATCH[4]}:${BASH_REMATCH[5]}:${BASH_REMATCH[6]} UTC" +%s
+}
+
+# Met à jour atomiquement une clé du fichier d'état non secret (lu par
+# deploy.sh verify). N'échoue jamais la sauvegarde : avertit si l'écriture est
+# impossible.
+backup_state_set() { # backup_state_set <clé> <valeur>
+  local key="$1" value="$2" tmp
+  mkdir -p "$(dirname "$_BACKUP_STATE_FILE")" 2>/dev/null || true
+  if ! tmp="$(mktemp "${_BACKUP_STATE_FILE}.XXXXXX" 2>/dev/null)"; then
+    log_warn "état de sauvegarde non enregistré (mktemp impossible : $_BACKUP_STATE_FILE)"
+    return 0
+  fi
+  if [ -r "$_BACKUP_STATE_FILE" ]; then
+    grep -Ev "^${key}=" "$_BACKUP_STATE_FILE" > "$tmp" || true
+  fi
+  printf '%s=%s\n' "$key" "$value" >> "$tmp"
+  chmod 0644 "$tmp" 2>/dev/null || true
+  if ! mv -f -- "$tmp" "$_BACKUP_STATE_FILE" 2>/dev/null; then
+    rm -f -- "$tmp"
+    log_warn "état de sauvegarde non enregistré (écriture impossible : $_BACKUP_STATE_FILE)"
+  fi
+}
+
+# Liste les noms de snapshots du volume (un par ligne).
+list_volume_snapshots() {
+  incus storage volume snapshot list "$POOL" "$VOLUME_NAME" --format json \
+    | jq -r '.[] | .name'
+}
+
+# Dernier snapshot correspondant à SNAPSHOT_PREFIX (tri lexicographique UTC).
+latest_prefixed_snapshot() {
+  local listing
+  listing="$(list_volume_snapshots)" || die "impossible de lister les snapshots de $POOL/$VOLUME_NAME"
+  local latest
+  latest="$(printf '%s\n' "$listing" \
+    | awk -v p="${SNAPSHOT_PREFIX}-" 'index($0, p) == 1' \
+    | LC_ALL=C sort \
+    | tail -n 1)"
+  [ -n "$latest" ] || die "aucun snapshot « ${SNAPSHOT_PREFIX}-* » trouvé pour $POOL/$VOLUME_NAME"
+  printf '%s\n' "$latest"
+}
+
+# Attend que le service vaultwarden soit actif dans l'instance.
+wait_vaultwarden_active() { # wait_vaultwarden_active <timeout_s>
+  local timeout="${1:-60}" waited=0
+  log "attente que vaultwarden soit actif dans $VAULT_INSTANCE (max ${timeout}s)…"
+  while [ "$waited" -lt "$timeout" ]; do
+    if incus exec "$VAULT_INSTANCE" -- systemctl is-active --quiet vaultwarden >/dev/null 2>&1; then
+      log "vaultwarden actif"
+      return 0
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  die "vaultwarden inactif après ${timeout}s dans $VAULT_INSTANCE — vérifier « incus exec $VAULT_INSTANCE -- journalctl -u vaultwarden »"
+}
+
+# Détermine le destinataire age (fail-closed : le chiffrement est obligatoire).
+# Priorité : surcharge NIXLAB_AGE_RECIPIENT (clé publique SSH ssh-ed25519/ssh-rsa,
+# clé age1… ou fichier de destinataires) sinon le fichier provisionné
+# /etc/nixlab/age-recipient.pub (clé publique SSH de l'opérateur, jamais dans Git).
+# Définit _BACKUP_AGE_FLAG (--recipient|--recipients-file) et _BACKUP_AGE_RECIPIENT.
+resolve_age_recipient() {
+  local value="${NIXLAB_AGE_RECIPIENT:-}"
+  local flag="--recipient"
+  if [ -z "$value" ]; then
+    [ -s "$_BACKUP_RECIPIENT_FILE" ] && [ -r "$_BACKUP_RECIPIENT_FILE" ] \
+      || die "destinataire age absent : provisionner $_BACKUP_RECIPIENT_FILE (clé publique SSH de l'opérateur) ou définir NIXLAB_AGE_RECIPIENT dans $_BACKUP_ENV_FILE"
+    value="$_BACKUP_RECIPIENT_FILE"
+  fi
+  case "$value" in
+    age1[0-9a-z]*) ;;
+    ssh-ed25519\ *|ssh-rsa\ *)
+      # Commentaire éventuel de clé autorisée retiré (age attend type + clé).
+      value="$(printf '%s\n' "$value" | awk '{print $1 " " $2}')"
+      ;;
+    *)
+      if [ ! -f "$value" ] || [ ! -r "$value" ] || [ ! -s "$value" ]; then
+        die "NIXLAB_AGE_RECIPIENT invalide : clé publique age1…, clé publique SSH (ssh-ed25519/ssh-rsa) ou fichier de destinataires lisible non vide attendu"
+      fi
+      flag="--recipients-file"
+      ;;
+  esac
+  _BACKUP_AGE_FLAG="$flag"
+  _BACKUP_AGE_RECIPIENT="$value"
+}
+
+# Redémarrage systématique du service après la fenêtre froide (trap EXIT ou
+# appel explicite). Variables GLOBALES : le trap EXIT s'exécute hors portée
+# des variables « local ». Ce n'est pas un rollback de données.
+_backup_service_stopped=0
+restore_service_after_snapshot() {
+  if [ "$_backup_service_stopped" = 1 ]; then
+    _backup_service_stopped=0
+    if incus exec "$VAULT_INSTANCE" -- systemctl start vaultwarden; then
+      log "vaultwarden redémarré après la fenêtre froide"
+    else
+      log_warn "ÉCHEC du redémarrage de vaultwarden dans $VAULT_INSTANCE — intervention manuelle requise"
+      exit 1
+    fi
+  fi
+}
+
+# ----------------------------------------------------------------------------
+# snapshot : snapshot froid horaire local
+# ----------------------------------------------------------------------------
+
+# Rétention locale : conserve au maximum <keep> snapshots horaires ET supprime
+# ceux de plus de <keep> heures (7 j = 168 h avec LOCAL_KEEP=168). Ne touche
+# jamais aux snapshots sans le préfixe SNAPSHOT_PREFIX.
+prune_local_snapshots() { # prune_local_snapshots <keep>
+  local keep="$1"
+  local max_age=$((keep * 3600))
+  local listing now
+  listing="$(list_volume_snapshots)" || { log_warn "rétention locale : liste impossible, aucune suppression"; return 1; }
+  now="$(date -u +%s)"
+
+  local snapshots=()
+  if [ -n "$listing" ]; then
+    mapfile -t snapshots < <(printf '%s\n' "$listing" \
+      | awk -v p="${SNAPSHOT_PREFIX}-" 'index($0, p) == 1' \
+      | LC_ALL=C sort -r)
+  fi
+
+  local count="${#snapshots[@]}"
+  local kept=0 deleted=0 i name epoch age remove
+  for (( i=0; i<count; i++ )); do
+    name="${snapshots[$i]}"
+    remove=0
+    if [ "$kept" -ge "$keep" ]; then
+      remove=1
+    elif epoch="$(snapshot_epoch "$name")"; then
+      age=$((now - epoch))
+      [ "$age" -le "$max_age" ] || remove=1
+    fi
+    if [ "$remove" = 1 ]; then
+      if incus storage volume snapshot delete "$POOL" "$VOLUME_NAME" "$name"; then
+        log "snapshot supprimé (rétention) : $name"
+        deleted=$((deleted + 1))
+      else
+        log_warn "échec de suppression du snapshot : $name"
+        kept=$((kept + 1))
+      fi
+    else
+      kept=$((kept + 1))
+    fi
+  done
+
+  log "rétention locale : $kept conservé(s), $deleted supprimé(s) (≤ $keep et ≤ $((max_age / 3600)) h)"
+}
+
+cmd_snapshot() {
+  require_var POOL
+  require_var VOLUME_NAME
+  require_var VAULT_INSTANCE
+  require_var SNAPSHOT_PREFIX
+  require_var LOCAL_KEEP
+  require_positive_int LOCAL_KEEP "$LOCAL_KEEP"
+  require_cmd incus
+  require_cmd jq
+  require_cmd awk
+  require_cmd date
+  require_cmd sort
+  require_cmd tail
+  require_cmd grep
+
+  local snapname
+  snapname="${SNAPSHOT_PREFIX}-$(date -u +%Y%m%dT%H%M%SZ)"
+
+  # Un nom horodaté à la seconde ne doit pas déjà exister (rejeu immédiat).
+  local listing
+  listing="$(list_volume_snapshots)" || die "impossible de lister les snapshots de $POOL/$VOLUME_NAME"
+  if printf '%s\n' "$listing" | grep -Fxq -- "$snapname"; then
+    die "le snapshot $snapname existe déjà"
+  fi
+
+  _backup_service_stopped=0
+  trap restore_service_after_snapshot EXIT
+
+  if incus exec "$VAULT_INSTANCE" -- systemctl is-active --quiet vaultwarden; then
+    _backup_service_stopped=1
+    log "arrêt propre de vaultwarden dans $VAULT_INSTANCE (fenêtre froide)…"
+    incus exec "$VAULT_INSTANCE" -- systemctl stop vaultwarden
+  else
+    # Instance injoignable = échec ; service déjà inactif = snapshot quand même.
+    instance_ready "$VAULT_INSTANCE" || die "instance $VAULT_INSTANCE injoignable"
+    log_warn "vaultwarden déjà inactif dans $VAULT_INSTANCE : snapshot froid sans arrêt"
+  fi
+
+  local cold_start=$SECONDS
+
+  # Vider les caches vers le système de fichiers avant le snapshot COW.
+  incus exec "$VAULT_INSTANCE" -- sync
+
+  log "création du snapshot froid $snapname (pool $POOL, volume $VOLUME_NAME)…"
+  incus storage volume snapshot create "$POOL" "$VOLUME_NAME" "$snapname"
+
+  # Redémarrer immédiatement (avant vérification et purge).
+  restore_service_after_snapshot
+  trap - EXIT
+
+  wait_vaultwarden_active 60
+  local cold_seconds=$((SECONDS - cold_start))
+  log "snapshot $snapname créé ; fenêtre froide : ${cold_seconds}s"
+
+  backup_state_set LAST_SNAPSHOT_NAME "$snapname"
+  backup_state_set LAST_SNAPSHOT_EPOCH "$(date -u +%s)"
+
+  prune_local_snapshots "$LOCAL_KEEP"
+}
+
+# ----------------------------------------------------------------------------
+# list
+# ----------------------------------------------------------------------------
+
+cmd_list() {
+  require_var POOL
+  require_var VOLUME_NAME
+  require_cmd incus
+  incus storage volume snapshot list "$POOL" "$VOLUME_NAME"
+}
+
+# ----------------------------------------------------------------------------
+# export-daily : archive full chiffrée du dernier snapshot vers LAN + WebDAV
+# ----------------------------------------------------------------------------
+
+# Liste les archives complètes d'une cible distante (de la plus récente à la
+# plus ancienne), en ne retenant que « ${FULL_PREFIX}-<date>.tar.zst.age ».
+list_remote_archives() { # list_remote_archives <dest>
+  local dest="$1" listing
+  listing="$(rclone --config "$_RCLONE_CONFIG" lsf --files-only "${dest%/}/")" || return 1
+  if [ -n "$listing" ]; then
+    printf '%s\n' "$listing" \
+      | awk -v p="${FULL_PREFIX}-" -v s=".tar.zst.age" \
+          'index($0, p) == 1 && length($0) > length(p) + length(s) && substr($0, length($0) - length(s) + 1) == s' \
+      | LC_ALL=C sort -r
+  fi
+}
+
+# Purge les archives d'une cible distante (les autres fichiers sont ignorés).
+prune_remote_archives() { # prune_remote_archives <label> <dest> <keep>
+  local label="$1" dest="$2" keep="$3"
+  local listing
+  if ! listing="$(list_remote_archives "$dest")"; then
+    log_warn "[$label] impossible de lister $dest pour la rétention"
+    return 1
+  fi
+
+  local archives=()
+  if [ -n "$listing" ]; then
+    mapfile -t archives < <(printf '%s\n' "$listing")
+  fi
+
+  local count="${#archives[@]}"
+  if [ "$count" -le "$keep" ]; then
+    log "[$label] rétention : $count archive(s) ≤ $keep conservée(s)"
+    return 0
+  fi
+
+  log "[$label] rétention : suppression de $((count - keep)) archive(s) au-delà de $keep…"
+  local i name
+  for (( i=keep; i<count; i++ )); do
+    name="${archives[$i]}"
+    if rclone --config "$_RCLONE_CONFIG" deletefile -- "${dest%/}/${name}" >/dev/null 2>&1; then
+      log "[$label] archive supprimée : $name"
+    else
+      log_warn "[$label] échec de suppression de l'archive : $name"
+    fi
+    rclone --config "$_RCLONE_CONFIG" deletefile -- "${dest%/}/${name}.sha256" >/dev/null 2>&1 || true
+  done
+}
+
+# Envoie l'archive déjà chiffrée vers une cible rclone (upload .part puis
+# renommage), puis purge la rétention de cette cible.
+upload_archive_to_target() { # upload_archive_to_target <label> <dest> <keep> <tmpdir> <archive>
+  local label="$1" dest="$2" keep="$3" tmpdir="$4" archive="$5"
+  # Affectations séparées : « local a=… b="${a}…" » évalue ${a} avant affectation
+  # (unbound variable sous set -u).
+  local base="${dest%/}"
+  local final="${base}/${archive}"
+  local part="${base}/${archive}.part"
+
+  # Préflight : mkdir distant vérifie connectivité + authentification avant envoi.
+  if ! rclone --config "$_RCLONE_CONFIG" mkdir "$base"; then
+    log_warn "[$label] préflight rclone impossible (mkdir $base)"
+    return 1
+  fi
+
+  log "[$label] envoi de $archive vers $base (rclone)…"
+  if ! rclone --config "$_RCLONE_CONFIG" copyto --retries 3 --low-level-retries 5 \
+      "$tmpdir/$archive" "$part"; then
+    log_warn "[$label] échec de l'envoi de $archive"
+    return 1
+  fi
+  if ! rclone --config "$_RCLONE_CONFIG" moveto "$part" "$final"; then
+    log_warn "[$label] échec du renommage final de $archive"
+    return 1
+  fi
+  if ! rclone --config "$_RCLONE_CONFIG" copyto --retries 3 --low-level-retries 5 \
+      "$tmpdir/$archive.sha256" "${final}.sha256"; then
+    log_warn "[$label] échec de l'envoi de la somme SHA-256 de $archive"
+    return 1
+  fi
+
+  log "[$label] archive envoyée : $archive"
+  prune_remote_archives "$label" "$dest" "$keep" || return 1
+
+  local state_key
+  state_key="$(printf '%s' "$label" | tr '[:lower:]' '[:upper:]')"
+  backup_state_set "LAST_EXPORT_${state_key}_NAME" "$archive"
+  backup_state_set "LAST_EXPORT_${state_key}_EPOCH" "$(date -u +%s)"
+}
+
+cmd_export_daily() {
+  require_var POOL
+  require_var VOLUME_NAME
+  require_var SNAPSHOT_PREFIX
+  require_var FULL_PREFIX
+  require_var LAN_KEEP
+  require_var WEBDAV_KEEP
+  require_var NIXLAB_LAN_PATH
+  require_var NIXLAB_WEBDAV_PATH
+  require_var MAX_SNAPSHOT_AGE
+  require_positive_int LAN_KEEP "$LAN_KEEP"
+  require_positive_int WEBDAV_KEEP "$WEBDAV_KEEP"
+  require_positive_int MAX_SNAPSHOT_AGE "$MAX_SNAPSHOT_AGE"
+  resolve_age_recipient
+  require_cmd incus
+  require_cmd jq
+  require_cmd rclone
+  require_cmd age
+  require_cmd zstd
+  require_cmd sha256sum
+  require_cmd mktemp
+  require_cmd awk
+  require_cmd date
+  require_cmd sort
+
+  [ -r "$_RCLONE_CONFIG" ] \
+    || die "configuration rclone illisible : $_RCLONE_CONFIG (cf. secrets/rclone.conf.example)"
+
+  local snap
+  snap="$(latest_prefixed_snapshot)"
+
+  # Garde de fraîcheur : ne jamais exporter un snapshot périmé (timer HS).
+  local snap_epoch now snap_age
+  snap_epoch="$(snapshot_epoch "$snap")" \
+    || die "nom de snapshot non horodaté : $snap (attendu ${SNAPSHOT_PREFIX}-AAAAMMJJTHHMMSSZ)"
+  now="$(date -u +%s)"
+  snap_age=$((now - snap_epoch))
+  [ "$snap_age" -le "$MAX_SNAPSHOT_AGE" ] \
+    || die "dernier snapshot trop ancien (${snap_age}s > ${MAX_SNAPSHOT_AGE}s) : vérifier nixlab-vault-snapshot.timer avant l'export"
+
+  local stamp archive
+  stamp="$(date -u +%Y%m%d)"
+  archive="${FULL_PREFIX}-${stamp}.tar.zst.age"
+
+  local tmpdir
+  tmpdir="$(mktemp -d "${TMPDIR:-/var/tmp}/nixlab-vault-export.XXXXXX")"
+  chmod 700 "$tmpdir"
+  # Trap avec chemin déjà développé : fiable même en cas de sortie anticipée.
+  trap "rm -rf -- '$tmpdir'" EXIT
+
+  log "export du snapshot $snap vers $archive (archive full autonome)…"
+  incus storage volume snapshot export "$POOL" "$VOLUME_NAME" "$snap" "$tmpdir/volume.tar"
+
+  log "compression zstd…"
+  zstd -q -T0 -o "$tmpdir/volume.tar.zst" "$tmpdir/volume.tar"
+  rm -f -- "$tmpdir/volume.tar"
+
+  log "chiffrement age (clé publique SSH/age)…"
+  age --encrypt "$_BACKUP_AGE_FLAG" "$_BACKUP_AGE_RECIPIENT" \
+    --output "$tmpdir/$archive" "$tmpdir/volume.tar.zst"
+  rm -f -- "$tmpdir/volume.tar.zst"
+
+  ( cd "$tmpdir" && sha256sum -- "$archive" > "${archive}.sha256" )
+
+  # Les deux cibles sont tentées indépendamment : l'échec de l'une ne doit pas
+  # empêcher l'envoi vers l'autre. Aucune archive n'est purgée avant upload OK.
+  local rc=0
+  upload_archive_to_target "lan" "$NIXLAB_LAN_PATH" "$LAN_KEEP" "$tmpdir" "$archive" || rc=1
+  upload_archive_to_target "webdav" "$NIXLAB_WEBDAV_PATH" "$WEBDAV_KEEP" "$tmpdir" "$archive" || rc=1
+
+  [ "$rc" -eq 0 ] \
+    || die "au moins un dépôt hors site a échoué (snapshots locaux intacts ; relancer « nixlab-vault-backup export-daily »)"
+
+  log "export quotidien terminé : $archive (LAN ≤ $LAN_KEEP, WebDAV ≤ $WEBDAV_KEEP)"
+}
+
+# ----------------------------------------------------------------------------
+# drill : vérification non destructive d'un snapshot (intégrité SQLite)
+# ----------------------------------------------------------------------------
+
+# Contrôle l'intégrité d'un volume Vaultwarden extrait (db.sqlite3 + clés RSA).
+validate_extracted_volume() { # validate_extracted_volume <dossier_extrait> <label>
+  local extract_dir="$1" label="$2" dbfile integrity rsa_count
+  dbfile="$(find "$extract_dir" -type f -name db.sqlite3 -print -quit)"
+  [ -n "$dbfile" ] || die "$label : db.sqlite3 introuvable"
+  [ -s "$dbfile" ] || die "$label : db.sqlite3 vide"
+  integrity="$(sqlite3 "$dbfile" 'PRAGMA integrity_check;')"
+  [ "$integrity" = "ok" ] || die "$label : intégrité SQLite en échec : $integrity"
+  rsa_count="$(find "$extract_dir" -type f -name 'rsa_key*' | wc -l | tr -d ' ')"
+  if [ "$rsa_count" -gt 0 ]; then
+    log "$label : clés RSA présentes ($rsa_count fichier(s))"
+  else
+    log_warn "$label : aucune clé RSA trouvée (volume jamais initialisé ?)"
+  fi
+}
+
+cmd_drill() { # cmd_drill [snapshot]
+  local snap="${1:-}"
+  require_var POOL
+  require_var VOLUME_NAME
+  require_var SNAPSHOT_PREFIX
+  require_cmd incus
+  require_cmd jq
+  require_cmd tar
+  require_cmd sqlite3
+  require_cmd find
+  require_cmd mktemp
+  require_cmd grep
+
+  if [ -z "$snap" ]; then
+    snap="$(latest_prefixed_snapshot)"
+  else
+    local listing
+    listing="$(list_volume_snapshots)" || die "impossible de lister les snapshots de $POOL/$VOLUME_NAME"
+    printf '%s\n' "$listing" | grep -Fxq -- "$snap" \
+      || die "snapshot inconnu : $snap"
+  fi
+
+  local tmpdir
+  tmpdir="$(mktemp -d "${TMPDIR:-/var/tmp}/nixlab-vault-drill.XXXXXX")"
+  chmod 700 "$tmpdir"
+  trap "rm -rf -- '$tmpdir'" EXIT
+  mkdir -p "$tmpdir/extract"
+
+  log "drill : export du snapshot $snap (lecture seule)…"
+  incus storage volume snapshot export "$POOL" "$VOLUME_NAME" "$snap" "$tmpdir/export.tar"
+
+  log "drill : extraction de l'archive…"
+  tar -xf "$tmpdir/export.tar" -C "$tmpdir/extract"
+  validate_extracted_volume "$tmpdir/extract" "drill ($snap)"
+
+  log "drill OK : snapshot $snap intègre (db.sqlite3, PRAGMA integrity_check=ok)"
+}
+
+# ----------------------------------------------------------------------------
+# restore : restauration locale explicite depuis un snapshot (destructif)
+# ----------------------------------------------------------------------------
+
+cmd_restore() { # cmd_restore <snapshot>
+  local snap="${1:-}"
+  [ -n "$snap" ] || die "usage : nixlab-vault-backup restore <snapshot>"
+  require_var POOL
+  require_var VOLUME_NAME
+  require_var VAULT_INSTANCE
+  require_var VAULT_IP
+  require_var VAULTWARDEN_PORT
+  require_cmd incus
+  require_cmd jq
+  require_cmd curl
+  require_cmd grep
+
+  local listing
+  listing="$(list_volume_snapshots)" || die "impossible de lister les snapshots de $POOL/$VOLUME_NAME"
+  printf '%s\n' "$listing" | grep -Fxq -- "$snap" \
+    || die "snapshot inconnu : $snap"
+
+  log "RESTAURATION destructive : le volume $VOLUME_NAME va être remplacé par le snapshot $snap"
+  log "aucun rollback automatique en cas d'échec (action opérateur explicite)."
+
+  local status
+  status="$(incus list "$VAULT_INSTANCE" --format json | jq -r '.[0].status // empty')"
+  if [ "$status" != "Stopped" ]; then
+    log "arrêt de l'instance $VAULT_INSTANCE (état : ${status:-inconnu})…"
+    incus stop "$VAULT_INSTANCE"
+  else
+    log "instance $VAULT_INSTANCE déjà arrêtée"
+  fi
+
+  log "restauration du snapshot $snap dans le volume $VOLUME_NAME…"
+  incus storage volume snapshot restore "$POOL" "$VOLUME_NAME" "$snap"
+
+  log "redémarrage de l'instance $VAULT_INSTANCE…"
+  incus start "$VAULT_INSTANCE"
+  wait_instance "$VAULT_INSTANCE"
+  wait_vaultwarden_active 120
+
+  log "vérification HTTP locale http://$VAULT_IP:$VAULTWARDEN_PORT/…"
+  curl -fsS --max-time 10 "http://$VAULT_IP:$VAULTWARDEN_PORT/" >/dev/null \
+    || die "Vaultwarden ne répond pas après restauration sur $VAULT_IP:$VAULTWARDEN_PORT"
+
+  log "restauration terminée depuis le snapshot $snap."
+}
+
+# ----------------------------------------------------------------------------
+# restore-archive : vérifie/restaure une archive full hors site (non destructif)
+# ----------------------------------------------------------------------------
+
+cmd_restore_archive() { # cmd_restore_archive <lan|webdav|fichier> [identité_age] [dossier_sortie]
+  local source="${1:-}"
+  local identity="${2:-${NIXLAB_AGE_IDENTITY_FILE:-}}"
+  local outdir="${3:-}"
+  [ -n "$source" ] \
+    || die "usage : nixlab-vault-backup restore-archive <lan|webdav|fichier> [<clé-privée-age>] [<dossier-sortie>]"
+  [ -n "$identity" ] \
+    || die "identité requise : 2e argument ou NIXLAB_AGE_IDENTITY_FILE (clé privée SSH de l'opérateur ou clé age escrowée, jamais sur l'hôte en permanence)"
+  [ -r "$identity" ] || die "fichier de clé privée (SSH ou age) illisible : $identity"
+
+  require_var FULL_PREFIX
+  require_cmd age
+  require_cmd zstd
+  require_cmd sha256sum
+  require_cmd tar
+  require_cmd sqlite3
+  require_cmd find
+  require_cmd mktemp
+
+  local tmpdir
+  tmpdir="$(mktemp -d "${TMPDIR:-/var/tmp}/nixlab-vault-restore.XXXXXX")"
+  chmod 700 "$tmpdir"
+  trap "rm -rf -- '$tmpdir'" EXIT
+
+  local archive_path checksum_dir checksum_file
+  case "$source" in
+    lan|webdav)
+      require_cmd rclone
+      local dest_var remote_path base name listing
+      if [ "$source" = "lan" ]; then
+        dest_var="NIXLAB_LAN_PATH"
+      else
+        dest_var="NIXLAB_WEBDAV_PATH"
+      fi
+      require_var "$dest_var"
+      remote_path="${!dest_var}"
+      base="${remote_path%/}"
+      [ -r "$_RCLONE_CONFIG" ] \
+        || die "configuration rclone illisible : $_RCLONE_CONFIG (cf. secrets/rclone.conf.example)"
+      log "récupération de la dernière archive $source depuis $base…"
+      listing="$(list_remote_archives "$base")" || die "impossible de lister les archives sur $base"
+      name="$(printf '%s\n' "$listing" | head -n 1)"
+      [ -n "$name" ] || die "aucune archive ${FULL_PREFIX}-*.tar.zst.age sur $base"
+      if ! rclone --config "$_RCLONE_CONFIG" copyto "$base/$name" "$tmpdir/$name"; then
+        die "téléchargement impossible : $base/$name"
+      fi
+      if ! rclone --config "$_RCLONE_CONFIG" copyto "$base/$name.sha256" "$tmpdir/$name.sha256"; then
+        die "téléchargement impossible de la somme SHA-256 : $base/$name.sha256"
+      fi
+      archive_path="$tmpdir/$name"
+      checksum_dir="$tmpdir"
+      checksum_file="$name.sha256"
+      ;;
+    *)
+      [ -f "$source" ] && [ -r "$source" ] || die "archive introuvable ou illisible : $source"
+      archive_path="$source"
+      checksum_dir="$(dirname "$source")"
+      checksum_file="$(basename "$source").sha256"
+      [ -r "$checksum_dir/$checksum_file" ] || die "somme SHA-256 absente : $checksum_dir/$checksum_file"
+      ;;
+  esac
+
+  log "vérification de la somme SHA-256…"
+  if ! ( cd "$checksum_dir" && sha256sum -c "$checksum_file" ); then
+    die "somme SHA-256 invalide pour $(basename "$archive_path")"
+  fi
+
+  log "déchiffrement age + décompression zstd…"
+  if ! age --decrypt --identity "$identity" "$archive_path" \
+      | zstd -d -q -o "$tmpdir/volume.tar"; then
+    die "échec du déchiffrement age ou de la décompression zstd (clé privée SSH/age correcte ?)"
+  fi
+
+  log "extraction et vérification de l'intégrité…"
+  mkdir -p "$tmpdir/extract"
+  tar -xf "$tmpdir/volume.tar" -C "$tmpdir/extract"
+  validate_extracted_volume "$tmpdir/extract" "restore-archive ($(basename "$archive_path"))"
+
+  if [ -n "$outdir" ]; then
+    require_cmd install
+    mkdir -p "$outdir"
+    install -m 0600 "$tmpdir/volume.tar" "$outdir/volume.tar" \
+      || die "impossible d'écrire $outdir/volume.tar"
+    log "volume.tar prêt : $outdir/volume.tar (importer via incus storage volume import $POOL ... )"
+  fi
+
+  log "restore-archive OK : $(basename "$archive_path") intègre."
+}
+
+# ----------------------------------------------------------------------------
+# Dispatch
+# ----------------------------------------------------------------------------
+
+nixlab_backup_main() {
+  local cmd="${1:-help}"
+  case "$cmd" in
+    snapshot)
+      [ "$#" -eq 1 ] || die "arguments inattendus pour snapshot"
+      cmd_snapshot
+      ;;
+    list)
+      [ "$#" -eq 1 ] || die "arguments inattendus pour list"
+      cmd_list
+      ;;
+    export-daily)
+      [ "$#" -eq 1 ] || die "arguments inattendus pour export-daily"
+      cmd_export_daily
+      ;;
+    drill)
+      [ "$#" -le 2 ] || die "trop d'arguments pour drill (drill [snapshot])"
+      cmd_drill "${2:-}"
+      ;;
+    restore)
+      [ "$#" -eq 2 ] || die "usage : nixlab-vault-backup restore <snapshot>"
+      cmd_restore "$2"
+      ;;
+    restore-archive)
+      [ "$#" -ge 2 ] && [ "$#" -le 4 ] \
+        || die "usage : nixlab-vault-backup restore-archive <lan|webdav|fichier> [<clé-privée-SSH|age>] [<dossier-sortie>]"
+      cmd_restore_archive "${2:-}" "${3:-}" "${4:-}"
+      ;;
+    help|-h|--help)
+      usage
+      ;;
+    *)
+      usage
+      die "sous-commande inconnue : $cmd"
+      ;;
+  esac
+}
+
+# Exécution directe depuis le dépôt (hors wrapper Nix) : lancer le dispatch.
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  nixlab_backup_main "$@"
+fi

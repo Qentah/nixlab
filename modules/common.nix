@@ -120,6 +120,76 @@ in
       description = "Utilisateur Linux administrateur (SSH par clé, sudo).";
     };
 
+    # Sauvegardes de Vaultwarden : snapshots froids horaires locaux (Btrfs COW)
+    # et exports complets quotidiens chiffrés vers le stockage LAN et le WebDAV
+    # distant. Voir hosts/homelab-01/backup.nix et scripts/backup.sh.
+    backup = {
+      snapshotPrefix = lib.mkOption {
+        type = lib.types.str;
+        default = "nixlab-hourly";
+        description = ''
+          Préfixe des snapshots froids horaires locaux du volume Vaultwarden.
+          Les noms sont horodatés en UTC (ex. nixlab-hourly-20261216T011500Z).
+        '';
+      };
+      localKeep = lib.mkOption {
+        type = lib.types.int;
+        default = 168;
+        description = ''
+          Nombre de snapshots froids horaires conservés localement dans le pool
+          Btrfs : 24 × 7 = 168, soit 7 jours.
+        '';
+      };
+      fullPrefix = lib.mkOption {
+        type = lib.types.str;
+        default = "nixlab-vaultwarden-full";
+        description = ''
+          Préfixe des archives complètes quotidiennes exportées hors site
+          (stockage LAN et WebDAV distant).
+        '';
+      };
+      lanKeep = lib.mkOption {
+        type = lib.types.int;
+        default = 7;
+        description = ''
+          Nombre d'archives complètes quotidiennes conservées sur le stockage
+          LAN (SMB3/FTP via rclone) : les 7 derniers jours en full.
+        '';
+      };
+      webdavKeep = lib.mkOption {
+        type = lib.types.int;
+        default = 2;
+        description = ''
+          Nombre d'archives complètes quotidiennes conservées sur le WebDAV
+          distant : les 2 derniers jours.
+        '';
+      };
+      dailySchedule = lib.mkOption {
+        type = lib.types.str;
+        default = "*-*-* 02:15:00";
+        description = ''
+          Expression OnCalendar systemd de l'export complet quotidien
+          (heure locale de l'hôte, Europe/Paris).
+        '';
+      };
+      maxSnapshotAgeSeconds = lib.mkOption {
+        type = lib.types.int;
+        default = 7200;
+        description = ''
+          Âge maximal toléré (secondes) du dernier snapshot pour l'export
+          quotidien et le contrôle bloquant de `deploy.sh verify` (défaut : 2 h).
+        '';
+      };
+      maxArchiveAgeSeconds = lib.mkOption {
+        type = lib.types.int;
+        default = 93600;
+        description = ''
+          Âge maximal toléré (secondes) de la dernière archive complète sur
+          chaque cible hors site pour `deploy.sh verify` (défaut : 26 h).
+        '';
+      };
+    };
+
   };
 
   config = {
@@ -131,6 +201,22 @@ in
       {
         assertion = builtins.match "[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*" cfg.baseDomain != null;
         message = "nixlab.baseDomain doit être un nom de domaine sans schéma ni sous-domaine de service (ex. nixlab.qenta.fr).";
+      }
+      {
+        assertion = cfg.backup.localKeep >= 1;
+        message = "nixlab.backup.localKeep doit être un entier positif (nombre de snapshots horaires conservés).";
+      }
+      {
+        assertion = cfg.backup.lanKeep >= 1;
+        message = "nixlab.backup.lanKeep doit être un entier positif (archives full conservées sur le LAN).";
+      }
+      {
+        assertion = cfg.backup.webdavKeep >= 1;
+        message = "nixlab.backup.webdavKeep doit être un entier positif (archives full conservées sur le WebDAV).";
+      }
+      {
+        assertion = cfg.backup.maxSnapshotAgeSeconds >= 1 && cfg.backup.maxArchiveAgeSeconds >= 1;
+        message = "nixlab.backup.maxSnapshotAgeSeconds et maxArchiveAgeSeconds doivent être des entiers positifs.";
       }
     ];
   };

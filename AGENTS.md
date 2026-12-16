@@ -23,9 +23,11 @@
 | Fins de ligne | LF partout, anciens et nouveaux fichiers (attention aux `\r` Windows, notamment clés : normalisation type `bootstrap-host.sh`) |
 | Image de base | alias Incus `nixlab-nixos` (tarball NixOS, `system.build.tarball`) |
 | Stockage | pool Incus Btrfs `nixlab-btrfs` (8 GiB), volume `nixlab-vaultwarden` → `/var/lib/vaultwarden` |
+| Sauvegardes | snapshot froid horaire local Btrfs (168 max, 7 j max) ; export full quotidien chiffré `age` du dernier snapshot vers LAN (`rclone` SMB3/FTP, 7 archives) et WebDAV distant (2 archives) avec garde de fraîcheur ; CLI `nixlab-vault-backup` (`snapshot`/`export-daily`/`drill`/`restore`/`restore-archive`) ; `verify` bloquant sur timers et fraîcheur |
 | Admin | utilisateur `admin` (SSH par clé, sudo wheel sans mot de passe dans les conteneurs) |
 | Déploiement | `./scripts/deploy.sh <étape>` — étapes : `host image instances secrets configs verify all` |
 | Poste de dev | Windows + PowerShell 7 ; **Nix indisponible localement** ; validation Nix sur l'hôte |
+| Dossiers exclus | `quality/` et `reference_docs/` : jamais lus, recherchés ni analysés, sauf demande explicite de l'utilisateur |
 | Langue | commentaires et documentation en **français** |
 
 ---
@@ -54,6 +56,11 @@
 - Secrets : jamais dans Git, jamais dans le store Nix, jamais dans les journaux.
   Ne vérifier que leur *présence*, leurs *permissions* et leur *validité structurelle*.
 - Ne pas déployer (`deploy.sh`) sans demande explicite de l'utilisateur.
+- **Analyse interdite de `quality/` et `reference_docs/`** : ces dossiers locaux
+  (ignorés par Git via `.git/info/exclude`) ne doivent jamais être lus, listés,
+  recherchés (`grep`, glob) ni analysés, **sauf demande explicite de l'utilisateur**
+  dans la conversation en cours. Ne pas les citer comme source ni les modifier sans
+  demande explicite.
 
 ---
 
@@ -95,7 +102,8 @@ Poste opérateur (Windows)
 ```
 
 - Les conteneurs partagent le noyau de l'hôte : séparation de services, **pas**
-  l'isolation de VM. Pas de HA, pas de sauvegarde fournie par le dépôt.
+  l'isolation de VM. Pas de HA. Sauvegardes : snapshots froids horaires locaux et
+  exports full quotidiens chiffrés hors site (voir ci-dessous).
 - Réseau LAN de l'hôte : **tout est automatique via DHCP** (adresse, passerelle,
   DNS gérés par NetworkManager) ; la seule valeur connue de la conf est l'IP LAN
   de l'hôte (`NIXLAB_SSH_HOST` dans `.ssh/connections.conf`, réservation DHCP,
@@ -111,6 +119,56 @@ Poste opérateur (Windows)
   site qualifié par IP + redirection `http://IP` → HTTPS ; `skip_install_trust`).
   `verify` utilise `-k` ; la racine de la CA interne peut nécessiter une installation
   manuelle sur les clients.
+
+### Sauvegardes et PCA/PRA
+
+- **Périmètre sauvegardé** : uniquement le volume `nixlab-vaultwarden`
+  (`/var/lib/vaultwarden` : base SQLite, attachments, clés RSA, sends…). Le rootfs
+  de `vault-01` et l'image sont reconstructibles depuis le dépôt ; `ADMIN_TOKEN`
+  (`~/.config/nixlab/vaultwarden.env`) est hors volume et doit être escrowé.
+- **Snapshot froid horaire local** : `nixlab-vault-snapshot.timer` (horaire) →
+  `scripts/backup.sh snapshot` arrête `vaultwarden` dans `vault-01`, `sync`, crée
+  le snapshot Btrfs COW `nixlab-hourly-<UTC>` du volume, redémarre le service
+  (trap systématique), vérifie son activité puis purge les snapshots préfixés
+  au-delà de `nixlab.backup.localKeep` (168 max) ou plus vieux que `localKeep`
+  heures (7 j). Fenêtre froide attendue : quelques secondes (≪ 2 min). Les
+  snapshots manuels sans le préfixe sont préservés.
+- **Export full quotidien hors site** : `nixlab-vault-export.timer` (quotidien,
+  `nixlab.backup.dailySchedule` = 02:15 Europe/Paris) → `scripts/backup.sh
+  export-daily` exporte le dernier snapshot (`incus storage volume snapshot
+  export`) après garde de fraîcheur (refus si plus vieux que
+  `nixlab.backup.maxSnapshotAgeSeconds`, 2 h) et préflight `rclone mkdir` par
+  cible, compresse (`zstd`), chiffre avec `age` (destinataire par défaut :
+  `/etc/nixlab/age-recipient.pub` = clé **publique** SSH de l'opérateur
+  provisionnée hors dépôt ; surcharge optionnelle `NIXLAB_AGE_RECIPIENT` : clé
+  publique SSH, `age1…` ou fichier de destinataires) et envoie l'archive full autonome
+  `nixlab-vaultwarden-full-<AAAAMMJJ>.tar.zst.age` + `.sha256` par `rclone`
+  (upload `.part` puis renommage) vers le stockage LAN (SMB3/FTP, 7 archives) et
+  le WebDAV distant (2 archives). Les deux cibles sont tentées indépendamment ;
+  aucune purge avant upload OK ; seuls les fichiers préfixés
+  `${FULL_PREFIX}-<date>.tar.zst.age` sont gérés (les autres fichiers sont ignorés).
+  Les derniers succès sont consignés dans l'état non secret
+  `/var/lib/nixlab/backup-state.env` (écrit atomiquement).
+- **Restauration** : `nixlab-vault-backup drill [snapshot]` (non destructif :
+  export, extraction, `PRAGMA integrity_check` SQLite, clés RSA) et
+  `nixlab-vault-backup restore <snapshot>` (explicite : arrêt de `vault-01`,
+  `incus storage volume snapshot restore`, redémarrage, vérif HTTP). Aucun
+  rollback automatique. Hors site : `nixlab-vault-backup restore-archive
+  <lan|webdav|fichier> [<clé-privée-SSH|age>] [<dossier-sortie>]` télécharge,
+  vérifie `sha256sum -c`, déchiffre `age`, décompresse `zstd`, extrait et contrôle
+  SQLite (la clé privée SSH de l'opérateur ou clé age n'est jamais stockée sur
+  l'hôte : argument ou `NIXLAB_AGE_IDENTITY_FILE`). Appliquer ensuite via
+  `incus storage volume import` (ou extraction/réinjection dans le volume).
+  PRA hôte perdu : reconstruire depuis le dépôt (`bootstrap-*`, `deploy.sh host
+  image instances secrets configs`), restaurer la dernière archive hors site,
+  puis `./scripts/deploy.sh verify`.
+- **Escrow obligatoire hors hôte** : clé privée SSH de l'opérateur (ou clé age
+  dédiée) — une seule clé privée contrôle l'accès SSH et le déchiffrement des
+  archives — et `ADMIN_TOKEN` dans le gestionnaire de mots de passe ; sans eux,
+  le PRA est impossible.
+- **RPO/RTO indicatifs** : RPO ≤ 1 h (snapshot horaire) ; RTO local quelques
+  minutes ; RTO perte d'hôte ≈ reconstruction dépôt + restauration archive
+  (cible ~1–2 h, à mesurer lors du drill).
 
 ---
 
@@ -134,6 +192,10 @@ Poste opérateur (Windows)
 - `modules/common.nix` = namespace **`nixlab.*`**, source de vérité de toutes les
   constantes (§6). Les configs lisent `cfg.*` (`let cfg = config.nixlab;`) — jamais
   de valeur recopiée.
+- `hosts/homelab-01/backup.nix` (importé par `configuration.nix`) empaquette
+  `scripts/backup.sh` en CLI `nixlab-vault-backup` (constantes `cfg.*` injectées)
+  et déclare les timers systemd de sauvegarde ; `scripts/backup.sh` fonctionne
+  aussi en direct depuis le dépôt (source `lab.env` + `lib.sh`).
 - `checks` du flake : force l'évaluation complète des trois configurations
   (`nix flake check` attrape les erreurs de syntaxe et les assertions).
 - `flake.lock` est **suivi par Git** (épinglage reproductible) ; mise à jour
@@ -148,11 +210,17 @@ modules/common.nix (nixlab.*)
   → tous les scripts
 ```
 
-- Conséquence : **tous les scripts exigent `nix eval`** (échec bruyant, aucun
-  fallback codé en dur). L'évaluation est impure car `nixlab.network.hostLanIp`
-  lit `NIXLAB_SSH_HOST` depuis l'environnement (`.ssh/connections.conf`).
+- Conséquence : **tous les scripts d'exploitation exigent `nix eval`** (échec
+  bruyant, aucun fallback codé en dur) — exception : le paquet Nix
+  `nixlab-vault-backup` (unités des timers) reçoit les constantes `cfg.*` injectées
+  au build par le module hôte, sans `nix eval` à l'exécution. L'évaluation est
+  impure car `nixlab.network.hostLanIp` lit `NIXLAB_SSH_HOST` depuis
+  l'environnement (`.ssh/connections.conf`).
 - `lab.env` charge aussi `.ssh/connections.conf` (paramètres SSH locaux, ignoré
   par Git) ; les variables locales peuvent remplacer les valeurs du flake.
+- `facts.nix` émet aussi `SNAPSHOT_PREFIX`, `FULL_PREFIX`, `LOCAL_KEEP`,
+  `LAN_KEEP`, `WEBDAV_KEEP`, `MAX_SNAPSHOT_AGE`, `MAX_ARCHIVE_AGE`
+  (options `nixlab.backup.*`).
 
 ---
 
@@ -174,8 +242,14 @@ modules/common.nix (nixlab.*)
 | `incusUiPort` | `8443` (démon sur loopback hôte, publié par Caddy) |
 | `vaultPublicPort` / `incusPublicPort` | `443` / `8443` |
 | `adminUser` | `admin` |
+| `backup.snapshotPrefix` / `backup.fullPrefix` | `nixlab-hourly` / `nixlab-vaultwarden-full` |
+| `backup.localKeep` / `backup.lanKeep` / `backup.webdavKeep` | `168` (7 j × 24 h) / `7` / `2` |
+| `backup.dailySchedule` | `*-*-* 02:15:00` (OnCalendar systemd, heure locale) |
+| `backup.maxSnapshotAgeSeconds` / `backup.maxArchiveAgeSeconds` | `7200` (2 h) / `93600` (26 h) |
 
-Assertions du module : CIDR contenant un point, domaine sans schéma ni sous-domaine.
+Assertions du module : CIDR contenant un point, domaine sans schéma ni sous-domaine,
+rétentions de sauvegarde (`localKeep`, `lanKeep`, `webdavKeep`) et seuils de
+fraîcheur (`maxSnapshotAgeSeconds`, `maxArchiveAgeSeconds`) ≥ 1.
 
 ---
 
@@ -190,6 +264,7 @@ hosts/homelab-01/configuration.nix Composition système de l'hôte (admin, Caddy
 hosts/homelab-01/hardware-configuration.nix  Généré — ne pas modifier à la main
 hosts/homelab-01/networking.nix    Réseau LAN hôte : NetworkManager en DHCP intégral, aucune IP/passerelle/DNS statique
 hosts/homelab-01/incus.nix         Daemon, preseed (bridge, pool, profil), écoute loopback
+hosts/homelab-01/backup.nix        Sauvegardes : timers systemd (snapshot horaire + export full quotidien) et CLI nixlab-vault-backup
 containers/base/configuration.nix  Modèle d'image minimal (DHCP)
 containers/vaultwarden/configuration.nix  Vaultwarden :8222, réseau statique, pare-feu
 scripts/facts.nix                  Conversion options flake → affectations shell
@@ -199,11 +274,16 @@ scripts/lib.sh                     Helpers : log/log_warn/die/require_cmd/instan
 scripts/bootstrap-host.sh          Préparation poste/hôte : Nix flakes, clé SSH conteneurs
 scripts/build-image.sh             Build tarball → extraction rootfs → import Incus (sudo)
 scripts/deploy.sh                  Orchestration : host image instances secrets configs verify all
-scripts/setup.ps1                  Parcours PowerShell de préparation + déploiement complet
+scripts/backup.sh                  CLI nixlab-vault-backup : snapshot froid, export-daily LAN/WebDAV, drill, restore, restore-archive, list
+scripts/setup.ps1                  Parcours PowerShell de préparation + déploiement complet (copie aussi la clé publique destinataire + backup.env/rclone.conf s'ils existent)
 scripts/bootstrap-windows.ps1      Bootstrap Windows : clone distant, clé Ed25519, alias ssh nixlab
 scripts/provision-ssh.sh           Provisionnement des paramètres SSH et de la clé publique
 secrets/caddy.env.example          Exemple sans secret du token DNS Caddy
+secrets/backup.env.example         Gabarit hors site : chemins rclone LAN/WebDAV + surcharge optionnelle destinataire (sans clé en dur)
+secrets/rclone.conf.example        Gabarit rclone : remotes lan: (SMB3/FTP) et webdav:
 .ssh/connections.conf.example      Modèle des paramètres SSH locaux (ignoré par Git)
+quality/                           Dossier local ignoré Git — exclu de l'analyse agent (§2) sauf demande explicite
+reference_docs/                    Dossier local ignoré Git — exclu de l'analyse agent (§2) sauf demande explicite
 .githooks/pre-commit              Hook : connexions, secrets, LF partout, syntaxe Bash/Nix
 ```
 
@@ -220,19 +300,22 @@ secrets/caddy.env.example          Exemple sans secret du token DNS Caddy
 
 ## 8. Scripts : contrat par étape (`deploy.sh`)
 
-Chaque script source `scripts/lab.env` (relatif à son emplacement) puis
-`scripts/lib.sh`. Ordre sûr de `all` : **`host → image → instances → secrets →
-configs → verify`** (secrets *avant* configs : l'`EnvironmentFile` sans « - »
-ferait échouer le boot du service si l'env était absent).
+Chaque script d'exploitation source `scripts/lab.env` (relatif à son emplacement)
+puis `scripts/lib.sh` ; exception : `scripts/backup.sh` accepte aussi le mode
+empaqueté par Nix (`hosts/homelab-01/backup.nix` injecte `cfg.*` en variables
+d'environnement et source `lib.sh` avant lui — aucune valeur recopiée). Ordre sûr
+de `all` : **`host → image → instances → secrets → configs → verify`** (secrets
+*avant* configs : l'`EnvironmentFile` sans « - » ferait échouer le boot du service
+si l'env était absent).
 
 | Étape | Effet | Préconditions |
 | --- | --- | --- |
-| `host` | Applique la config NixOS de l'hôte (`nixos-rebuild`), installe `/etc/nixlab/caddy.env` (0600) | `secrets/caddy.env` présent sur le poste ; sudo via tty |
+| `host` | Applique la config NixOS de l'hôte (`nixos-rebuild`), installe `/etc/nixlab/caddy.env` (0600), `/etc/nixlab/age-recipient.pub` (0644, clé **publique** SSH de l'opérateur depuis `~/.config/nixlab/backup-recipient.pub` ou `NIXLAB_OPERATOR_PUBLIC_KEY_FILE`) et, s'ils existent, `/etc/nixlab/backup.env` + `/etc/nixlab/rclone.conf` (0600) depuis `~/.config/nixlab/` | `secrets/caddy.env` présent sur le poste ; sudo via tty ; fichiers de sauvegarde optionnels (avertissement s'ils manquent) |
 | `image` | Build tarball, compare SHA-256 avec l'image Incus, extrait `rootfs/` + import si changé | Nix sur l'hôte ; import = euid root (sudo) |
 | `instances` | Crée `vault-01` + volume `nixlab-vaultwarden` monté sur `/var/lib/vaultwarden` | Image `nixlab-nixos` importée |
 | `secrets` | Génère `ADMIN_TOKEN` aléatoire sur l'hôte (`~/.config/nixlab/vaultwarden.env`, 0600) et le pousse dans l'instance (0600) | Instance démarrée |
 | `configs` | Build toplevel `vault-01`, `nix copy` de la clôture par SSH vers l'IP Incus, activation via `incus exec` + `switch-to-configuration` | Clés SSH conteneurs en place ; secret déjà distribué |
-| `verify` | Contrôles fonctionnels bout en bout, **y compris contrôle négatif** `HOST_LAN_IP:8222` | Déploiement effectué |
+| `verify` | Contrôles fonctionnels bout en bout, **y compris contrôle négatif** `HOST_LAN_IP:8222` ; contrôles **bloquants** des sauvegardes (minuteries actives, services non en échec, fraîcheur snapshot ≤ `maxSnapshotAgeSeconds` et archives LAN/WebDAV ≤ `maxArchiveAgeSeconds` via `/var/lib/nixlab/backup-state.env`, avertissement si aucun passage encore) et liste des snapshots locaux | Déploiement effectué |
 | `all` | Les six étapes dans l'ordre | Réservé à l'installation / déploiement complet |
 
 - Pour un changement applicatif courant : `./scripts/deploy.sh configs` seul.
@@ -253,6 +336,29 @@ ferait échouer le boot du service si l'env était absent).
   `deploy.sh` adaptée.
 - Incus attend un **répertoire** extrait `rootfs/`, pas un fichier nommé `rootfs`.
 
+### Sauvegardes hors déploiement (`scripts/backup.sh`)
+
+`scripts/backup.sh` (nom système `nixlab-vault-backup` une fois empaqueté par
+`hosts/homelab-01/backup.nix`) est le seul point d'entrée des sauvegardes ; il
+n'ajoute aucune étape à `deploy.sh` (installation des unités/timers via l'étape
+`host` existante). Sous-commandes : `snapshot`, `list`, `export-daily`,
+`drill [snapshot]`, `restore <snapshot>`, `restore-archive <lan|webdav|fichier>
+[clé-SSH|age] [dossier-sortie]`, `help` — voir §4 et §10.
+
+- Cibles hors site : chemins rclone dans `/etc/nixlab/backup.env` (0600 root) et
+  remotes rclone `lan:` (SMB3 ou FTP) / `webdav:` dans `/etc/nixlab/rclone.conf`
+  (0600). Le script échoue bruyamment si `NIXLAB_LAN_PATH` ou `NIXLAB_WEBDAV_PATH`
+  manquent ou si aucun destinataire n'est disponible (ni
+  `/etc/nixlab/age-recipient.pub` non vide ni surcharge `NIXLAB_AGE_RECIPIENT`) ;
+  le chiffrement `age` est obligatoire et accepte la clé publique SSH de
+  l'opérateur (`ssh-ed25519 …`), une clé `age1…` ou un fichier de destinataires.
+- Upload : préflight `rclone mkdir` par cible ; `.part` puis renommage ; `sha256`
+  téléversé à côté de l'archive ; purge de rétention seulement après upload
+  vérifié et uniquement des fichiers `${FULL_PREFIX}-<date>.tar.zst.age` ;
+  garde de fraîcheur dans `export-daily` (refus si dernier snapshot >
+  `MAX_SNAPSHOT_AGE`) ; état non secret `/var/lib/nixlab/backup-state.env` mis à
+  jour atomiquement (lu par `verify`).
+
 ---
 
 ## 9. Secrets et persistance
@@ -262,11 +368,29 @@ ferait échouer le boot du service si l'env était absent).
 | Token DNS Caddy | Poste de dev | `secrets/caddy.env` (ignoré Git) → `~/.config/nixlab/caddy.env` (hôte) → `/etc/nixlab/caddy.env` (0600) | Sans ce fichier, le setup s'arrête avant déploiement complet |
 | `ADMIN_TOKEN` Vaultwarden | Généré sur l'hôte au premier passage | `~/.config/nixlab/vaultwarden.env` (0600) → instance `/etc/nixlab/vaultwarden.env` (0600) | Stable entre redéploiements ; rotation = remplacer le fichier + redistribuer |
 | Clé SSH conteneurs | `bootstrap-host.sh` | `.ssh/` du poste ; clé publique agrégée via `NIXLAB_AUTHORIZED_KEYS_FILE` / `NIXLAB_CONTAINER_SSH_PUBLIC_KEY_FILE` | Builds conteneur en `--impure` (lecture du fichier à l'évaluation) |
+| Cibles hors site (backup) | Poste de dev | `secrets/backup.env` + `secrets/rclone.conf` (ignorés Git) → `~/.config/nixlab/` sur l'hôte → `/etc/nixlab/backup.env` et `/etc/nixlab/rclone.conf` (0600, installés par `deploy.sh host`) | Gabarits `secrets/backup.env.example`, `secrets/rclone.conf.example` : chemins rclone LAN/WebDAV, identifiants rclone obscurcis ; aucune clé en dur dans le dépôt ; jamais dans les journaux |
+| Destinataire age (clé publique SSH opérateur) | Clé SSH du poste | `setup.ps1` copie la clé publique dans `~/.config/nixlab/backup-recipient.pub` → `/etc/nixlab/age-recipient.pub` (0644) par `deploy.sh host` (ou `NIXLAB_OPERATOR_PUBLIC_KEY_FILE` du clone) | Jamais dans Git ; surcharge optionnelle `NIXLAB_AGE_RECIPIENT` (clé SSH/age1…/fichier) dans `backup.env` |
+| Clé privée de connexion SSH de l'opérateur (ou clé age dédiée) | `bootstrap-windows.ps1` (clé SSH du poste) | Poste opérateur + gestionnaire de mots de passe (escrow) ; **jamais sur l'hôte** | Une seule clé privée contrôle l'accès SSH et le déchiffrement des archives (`age -d -i <clé privée SSH>`) ; indispensable au PRA ; `age` n'utilise pas ssh-agent (fournir le fichier de clé privée) |
 
+- **Clé SSH opérateur réutilisée** : `age` supporte les clés SSH (`ssh-ed25519`,
+  `ssh-rsa`) — chiffrement avec la clé publique, déchiffrement avec la clé privée.
+  Un seul secret à protéger/escrower, mais sa compromission donne à la fois
+  l'accès SSH et le déchiffrement des archives ; la conserver protégée dans le
+  gestionnaire de mots de passe. Les clés SSH ne sont pas post-quantiques
+  (avertissement `age` v1.4+) ; alternative : clé `age` dédiée.
+
+- L'état non secret des derniers succès (`LAST_SNAPSHOT_*`, `LAST_EXPORT_LAN_*`,
+  `LAST_EXPORT_WEBDAV_*`) est dans `/var/lib/nixlab/backup-state.env` (0644,
+  tmpfiles, écrit atomiquement par `scripts/backup.sh`) ; il ne contient aucun secret.
 - Persistance : volume Incus `nixlab-vaultwarden` (pool `nixlab-btrfs`) monté sur
-  `/var/lib/vaultwarden`. Survit au cycle de vie du conteneur ; **ce n'est pas une
-  sauvegarde**. Aucune procédure de sauvegarde/restauration n'est fournie : à définir
-  et tester avant tout usage avec des données importantes (§11).
+  `/var/lib/vaultwarden`. Survit au cycle de vie du conteneur. Sauvegardes :
+  snapshots froids horaires locaux (`nixlab-hourly-*`, 168 max et 7 j max) et
+  exports full quotidiens chiffrés hors site (LAN 7 archives, WebDAV 2 archives) ;
+  un snapshot local n'est pas une sauvegarde hors site.
+  Clé privée age et `ADMIN_TOKEN` doivent être escrowés hors hôte.
+- `backup.env` et `rclone.conf` sont créés vides en 0600 par tmpfiles au boot ;
+  `deploy.sh host` les installe depuis `~/.config/nixlab/` s'ils existent (sinon
+  avertit : les exports hors site échouent tant que non configurés).
 - Le service Vaultwarden charge `/etc/nixlab/vaultwarden.env` ; des tmpfiles créent
   le fichier vide à permissions restreintes avant le démarrage.
 - Ne jamais committer les fichiers secrets ignorés, ne jamais les afficher dans les
@@ -288,6 +412,17 @@ ferait échouer le boot du service si l'env était absent).
    interaction. Crée le marqueur `.ssh/bootstrap-success` (bootstrap Windows OK ;
    ne prouve pas qu'un déploiement NixOS/Incus a eu lieu).
 3. Renseigner `secrets/caddy.env` (voir `secrets/caddy.env.example`).
+4. Pour les sauvegardes hors site : utiliser la clé SSH de connexion de l'opérateur
+   (celle du poste, déjà en place ; alternative : paire `age` dédiée générée hors
+   hôte avec `age-keygen` via la surcharge `NIXLAB_AGE_RECIPIENT`), conserver la clé
+   privée dans le gestionnaire de mots de passe. `setup.ps1` copie automatiquement
+   la clé publique SSH dans `~/.config/nixlab/backup-recipient.pub` ; `deploy.sh
+   host` l'installe dans `/etc/nixlab/age-recipient.pub` (sinon fournir
+   `secrets/backup.env` + `secrets/rclone.conf` : chemins rclone, surcharge
+   optionnelle `NIXLAB_AGE_RECIPIENT` commentée par défaut ; `setup.ps1` les
+   transfère aussi ; ou les copier dans `~/.config/nixlab/` en 0600). Configurer
+   les remotes rclone `lan:` (SMB3 ou FTP) et `webdav:` avec `rclone config` sur
+   l'hôte.
 
 ### Cycle courant (changement de configuration)
 
@@ -301,6 +436,34 @@ nix flake check
 ```
 
 `./scripts/deploy.sh all` uniquement pour une installation ou un déploiement complet.
+
+### Sauvegardes et restauration (sur l'hôte)
+
+```bash
+sudo nixlab-vault-backup list                 # snapshots locaux (168 max)
+sudo nixlab-vault-backup snapshot             # snapshot froid manuel (idem horaire)
+sudo nixlab-vault-backup drill [snapshot]     # vérif SQLite non destructive
+sudo nixlab-vault-backup restore <snapshot>   # RESTAURATION destructive explicite
+sudo nixlab-vault-backup restore-archive lan <clé-privée-SSH|age> [dossier]  # drill/restauration hors site
+sudo nixlab-vault-backup export-daily         # archive full chiffrée LAN + WebDAV
+systemctl list-timers 'nixlab-vault-*'        # planification horaire / quotidienne
+```
+
+- Timers : `nixlab-vault-snapshot.timer` (horaire, 168 snapshots = 7 j) et
+  `nixlab-vault-export.timer` (quotidien 02:15 Europe/Paris ; archives
+  `nixlab-vaultwarden-full-<AAAAMMJJ>.tar.zst.age` ; LAN 7, WebDAV 2).
+- Restauration hors site : `sudo nixlab-vault-backup restore-archive lan
+  <clé-privée-SSH|age> [dossier-sortie]` (ou `webdav` / chemin d'un fichier
+  `.tar.zst.age`) vérifie SHA-256, déchiffre age avec la clé privée SSH de
+  l'opérateur (ou clé age), décompresse zstd, contrôle SQLite ; avec un dossier
+  de sortie il y dépose `volume.tar` (0600) à réinjecter via l'outillage Incus
+  (`incus storage volume import` ou extraction vers le volume), puis valider
+  (`drill`, `verify`). En PRA hôte perdu : reconstruire l'hôte depuis le dépôt
+  (`bootstrap-*`, `deploy.sh host image instances secrets configs`), apporter la
+  clé privée SSH de l'opérateur + `ADMIN_TOKEN`, restaurer la dernière archive
+  hors site, puis `./scripts/deploy.sh verify`.
+- Ne jamais committer `secrets/backup.env` ni `secrets/rclone.conf` (déjà couverts
+  par `secrets/*.env` / `secrets/*.conf` dans `.gitignore`).
 
 En cas d'état incohérent, aucun rollback automatisé : détruire directement
 l'élément concerné sur l'hôte, puis relancer l'étape `deploy.sh` correspondante
@@ -328,6 +491,17 @@ pour reconstruire l'état sain depuis le dépôt.
 - **Aucun rollback** : ne jamais ajouter de logique de rollback/annulation dans
   le code ; toute opération destructive se fait directement sur l'hôte et l'état
   sain est reconstruit à partir du dépôt (`deploy.sh`).
+- **Sauvegardes** : snapshot local horaire froid limité au volume
+  `nixlab-vaultwarden` (arrêt du seul service `vaultwarden` + `sync` + redémarrage
+  systématique par trap) ; rétentions dérivées de `nixlab.backup.*` (168 max et
+  7 j max, LAN 7, WebDAV 2) ; archives hors site full (aucune chaîne
+  incrémentale), autonomes, chiffrées `age` (destinataire provisionné hors dépôt
+  `/etc/nixlab/age-recipient.pub` = clé publique SSH de l'opérateur — même clé
+  privée que l'accès SSH, jamais sur l'hôte — ou clé age dédiée via surcharge) ;
+  aucune clé en dur dans le dépôt ; `export-daily` refuse un snapshot périmé
+  (`maxSnapshotAgeSeconds`) ; `restore`/`restore-archive` sont des actions
+  opérateur explicites (aucun rollback automatique) ; `deploy.sh verify` est
+  bloquant sur timers, échecs de service et fraîcheur (état non secret).
 - **Rebuild optimisé et scopé (atomique)** : privilégier l'étape `deploy.sh` la
   plus étroite, réutiliser tout ce qui est inchangé (cache Nix, image SHA-256,
   volume/device/secret existants) et basculer les écritures critiques par
@@ -342,9 +516,14 @@ pour reconstruire l'état sain depuis le dépôt.
 1. **P0 — Restreindre l'accès à l'API Incus** : `8443` traverse le pare-feu hôte et
    Caddy publie l'interface d'administration. La limiter au LAN/VPN d'admin ou la
    retirer de l'entrée publique.
-2. **P0 — Stratégie de sauvegarde/restauration** : cible indépendante de l'hôte,
-   fréquence, rétention, procédure de restauration testée. Un snapshot local n'est
-   pas une sauvegarde.
+2. **Résolu (2026-12-16) — Stratégie de sauvegarde/restauration** : snapshots froids
+   horaires locaux (168 max, 7 j), exports full quotidiens chiffrés `age` vers LAN
+   (`rclone` SMB3/FTP, 7 archives) et WebDAV distant (2 archives), garde de
+   fraîcheur et `verify` bloquant, drill local `nixlab-vault-backup drill`,
+   restauration locale `restore` et hors site `restore-archive`. Reste à la charge
+   de l'opérateur : escrow hors hôte de la clé privée SSH de l'opérateur (ou clé
+   age dédiée) et d'`ADMIN_TOKEN`, et exécution du drill sur l'hôte lors du
+   déploiement.
 3. **P1 — Rendre `verify` bloquant** : certains contrôles sont tolérés (`|| true`,
    avertissement HTTP). Décider des critères bloquants (instance démarrée, services
    actifs, backend joignable, redirection HTTP, non-exposition `8222`).
@@ -395,6 +574,13 @@ pour reconstruire l'état sain depuis le dépôt.
 - `send_to_terminal` ne peut pas envoyer de caractères de contrôle (Ctrl+C, Échap) :
   éditeurs interactifs infranchissables → tuer le processus depuis une autre session
   puis finaliser avec `git commit --no-edit` / `GIT_EDITOR=true`.
+- Bash `set -u` : les affectations d'un même `local a=… b="${a}…"` étendent toutes
+  les références avant affectation → « unbound variable ». Une affectation par
+  ligne (bug attrapé par le harnais simulé de `scripts/backup.sh`).
+- `incus storage volume snapshot restore` sur le volume de `vault-01` exige que
+  l'instance soit arrêtée (volume non utilisé) → `restore` arrête `vault-01`,
+  restaure, redémarre et vérifie le HTTP local ; si la restauration échoue,
+  l'instance reste arrêtée (erreur visible, aucun redémarrage automatique).
 
 ---
 
@@ -414,6 +600,17 @@ Après un déploiement explicitement demandé :
 
 ```bash
 ./scripts/deploy.sh verify    # doit être 100 % vert, contrôle négatif 8222 inclus
+```
+
+Contrôles de sauvegarde sur l'hôte (une fois `backup.env`/`rclone.conf` fournis) :
+
+```bash
+sudo nixlab-vault-backup list
+sudo systemctl start nixlab-vault-snapshot.service   # puis list : snapshot nixlab-hourly-<UTC>
+sudo nixlab-vault-backup drill                        # PRAGMA integrity_check=ok
+sudo systemctl start nixlab-vault-export.service      # puis vérifier LAN + WebDAV + sha256
+sudo nixlab-vault-backup restore-archive lan <clé-privée-SSH|age>   # drill hors site (SHA-256 + SQLite)
+systemctl list-timers 'nixlab-vault-*'
 ```
 
 Pour un changement localisé, valider d'abord la seule configuration ou étape
@@ -439,3 +636,5 @@ réel réussi — le dire explicitement plutôt que de prétendre au contraire.
 | **Évaluation impure** | Évaluation Nix lisant l'environnement hôte (`NIXLAB_SSH_HOST`) ; requise pour les builds de conteneurs et `facts.nix`. |
 | **Rebuild scopé (atomique)** | Reconstruction limitée au périmètre modifié (étape `deploy.sh` et configuration concernées), en réutilisant l'état/les artefacts inchangés ; bascule atomique des fichiers critiques par temporaire + `mv`. |
 | **Sans rollback** | Règle de conception : aucune annulation automatique dans le code ; la remise à zéro est faite directement sur l'hôte, puis l'état sain est reconstruit depuis le dépôt. |
+| **Snapshot froid** | Snapshot Btrfs COW du volume Vaultwarden pris service `vaultwarden` arrêté (puis `sync`), avec redémarrage systématique du service par trap ; fenêtre d'indisponibilité de quelques secondes. |
+| **Archive full** | Export complet autonome (tar → zstd → chiffrement age) du dernier snapshot froid, envoyé quotidiennement au stockage LAN et au WebDAV distant ; aucune dépendance incrémentale. |

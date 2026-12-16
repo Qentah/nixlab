@@ -34,5 +34,5 @@ scp -i "$NIXLAB_SSH_IDENTITY_FILE" -P "$NIXLAB_SSH_PORT" \
   "$CONF" "$NIXLAB_SSH_PUBLIC_KEY_FILE" \
   "$remote:$remote_dir/.ssh/"
 ssh -i "$NIXLAB_SSH_IDENTITY_FILE" -p "$NIXLAB_SSH_PORT" "$remote" \
-  "test -d '$(dirname "$NIXLAB_OPERATOR_PUBLIC_KEY_FILE")' || mkdir -p '$(dirname "$NIXLAB_OPERATOR_PUBLIC_KEY_FILE")'; cp '$remote_dir/.ssh/$pub_name' '$NIXLAB_OPERATOR_PUBLIC_KEY_FILE'; mv '$remote_dir/.ssh/$CONF_NAME' '$remote_dir/.ssh/connections.conf' && chmod 600 '$remote_dir/.ssh/connections.conf' && chmod 644 '$remote_dir/.ssh/$pub_name' '$NIXLAB_OPERATOR_PUBLIC_KEY_FILE'"
+  "test -d '$(dirname "$NIXLAB_OPERATOR_PUBLIC_KEY_FILE")' || mkdir -p '$(dirname "$NIXLAB_OPERATOR_PUBLIC_KEY_FILE")'; cp '$remote_dir/.ssh/$pub_name' '$NIXLAB_OPERATOR_PUBLIC_KEY_FILE'; mkdir -p ~/.config/nixlab && chmod 700 ~/.config/nixlab && install -m 644 '$NIXLAB_OPERATOR_PUBLIC_KEY_FILE' ~/.config/nixlab/backup-recipient.pub; mv '$remote_dir/.ssh/$CONF_NAME' '$remote_dir/.ssh/connections.conf' && chmod 600 '$remote_dir/.ssh/connections.conf' && chmod 644 '$remote_dir/.ssh/$pub_name' '$NIXLAB_OPERATOR_PUBLIC_KEY_FILE'"
 printf 'Configuration SSH et clé publique opérateur provisionnées dans le clone sur %s (%s).\n' "$NIXLAB_SSH_HOST" "$remote_pub_name"

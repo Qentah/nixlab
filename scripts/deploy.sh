@@ -50,6 +50,55 @@ step_host() {
     die "secret DNS Caddy absent : renseigner secrets/caddy.env sur le poste de construction et relancer setup.ps1"
   fi
 
+  # Configuration de sauvegarde hors site (optionnelle tant que non fournie) :
+  # ~/.config/nixlab/backup.env + rclone.conf → /etc/nixlab/ en 0600.
+  # Les unités nixlab-vault-export échouent tant que ces fichiers manquent.
+  if [ -s "$HOME/.config/nixlab/backup.env" ]; then
+    sudo install -d -m 0700 /etc/nixlab
+    sudo install -m 0600 "$HOME/.config/nixlab/backup.env" /etc/nixlab/backup.env
+    log "configuration de sauvegarde installée (/etc/nixlab/backup.env)"
+  elif sudo test -s /etc/nixlab/backup.env; then
+    log "configuration de sauvegarde déjà présente (/etc/nixlab/backup.env)"
+  else
+    log_warn "backup.env absent : les exports hors site échoueront tant que ~/.config/nixlab/backup.env n'est pas fourni"
+  fi
+  if [ -s "$HOME/.config/nixlab/rclone.conf" ]; then
+    sudo install -d -m 0700 /etc/nixlab
+    sudo install -m 0600 "$HOME/.config/nixlab/rclone.conf" /etc/nixlab/rclone.conf
+    log "configuration rclone installée (/etc/nixlab/rclone.conf)"
+  elif sudo test -s /etc/nixlab/rclone.conf; then
+    log "configuration rclone déjà présente (/etc/nixlab/rclone.conf)"
+  else
+    log_warn "rclone.conf absent : les exports hors site échoueront tant que ~/.config/nixlab/rclone.conf n'est pas fourni"
+  fi
+
+  # Destinataire de chiffrement age : clé PUBLIQUE SSH de l'opérateur (jamais
+  # dans Git). Priorité à ~/.config/nixlab/backup-recipient.pub (copiée par
+  # setup.ps1), sinon NIXLAB_OPERATOR_PUBLIC_KEY_FILE (déposée dans le clone
+  # par provision-ssh.sh / setup.ps1). Normalisation CR + validation de format.
+  local recipient_src="" recipient_tmp=""
+  if [ -s "$HOME/.config/nixlab/backup-recipient.pub" ]; then
+    recipient_src="$HOME/.config/nixlab/backup-recipient.pub"
+  elif [ -n "${NIXLAB_OPERATOR_PUBLIC_KEY_FILE:-}" ] && [ -s "$NIXLAB_OPERATOR_PUBLIC_KEY_FILE" ]; then
+    recipient_src="$NIXLAB_OPERATOR_PUBLIC_KEY_FILE"
+  fi
+  if [ -n "$recipient_src" ]; then
+    recipient_tmp="$(mktemp)"
+    sed 's/\r$//' "$recipient_src" > "$recipient_tmp"
+    if grep -Eq '^(ssh-ed25519|ssh-rsa) ' "$recipient_tmp"; then
+      sudo install -d -m 0700 /etc/nixlab
+      sudo install -m 0644 "$recipient_tmp" /etc/nixlab/age-recipient.pub
+      log "clé publique SSH opérateur installée comme destinataire age (/etc/nixlab/age-recipient.pub)"
+    else
+      log_warn "clé publique destinataire age ignorée (ssh-ed25519/ssh-rsa attendu) : $recipient_src"
+    fi
+    rm -f "$recipient_tmp"
+  elif sudo test -s /etc/nixlab/age-recipient.pub; then
+    log "destinataire age déjà présent (/etc/nixlab/age-recipient.pub)"
+  else
+    log_warn "clé publique SSH opérateur absente : les exports hors site échoueront tant que /etc/nixlab/age-recipient.pub n'est pas provisionné"
+  fi
+
   log "nixos-rebuild switch --flake .#homelab-01 (réseau par DHCP)…"
   sudo env NIXLAB_SSH_HOST="$NIXLAB_SSH_HOST" nixos-rebuild switch --impure --flake "$REPO_DIR#homelab-01"
 
@@ -213,6 +262,55 @@ step_verify() {
 
   log "service Caddy sur l'hôte :"
   systemctl is-active caddy 2>/dev/null || true
+
+  # --- Sauvegardes : contrôles bloquants (minuteries, échecs, fraîcheur) ---
+  log "sauvegardes Vaultwarden : contrôles bloquants (minuteries + fraîcheur)…"
+  for unit in nixlab-vault-snapshot.timer nixlab-vault-export.timer; do
+    systemctl is-active --quiet "$unit" \
+      || die "minuterie de sauvegarde inactive : $unit"
+  done
+  for unit in nixlab-vault-snapshot.service nixlab-vault-export.service; do
+    if systemctl is-failed --quiet "$unit"; then
+      die "dernière exécution en échec : $unit (journalctl -u $unit)"
+    fi
+  done
+
+  # Fraîcheur lue dans l'état non secret écrit atomiquement par backup.sh
+  # (/var/lib/nixlab/backup-state.env, 0644). Absence = premier passage encore
+  # à venir (avertissement) ; clé présente et périmée = échec bloquant.
+  local backup_state_file="/var/lib/nixlab/backup-state.env"
+  local now epoch age
+  now="$(date +%s)"
+  backup_state_value() { # backup_state_value <fichier> <clé>
+    awk -F= -v k="$2" '$1 == k { print $2; exit }' "$1" 2>/dev/null || true
+  }
+  if [ -r "$backup_state_file" ] && grep -q . "$backup_state_file" 2>/dev/null; then
+    epoch="$(backup_state_value "$backup_state_file" LAST_SNAPSHOT_EPOCH)"
+    if [ -n "$epoch" ]; then
+      age=$((now - epoch))
+      [ "$age" -le "$MAX_SNAPSHOT_AGE" ] \
+        || die "dernier snapshot local trop ancien (${age}s > ${MAX_SNAPSHOT_AGE}s) : vérifier nixlab-vault-snapshot.timer"
+      log "OK : dernier snapshot local enregistré il y a ${age}s"
+    else
+      log_warn "aucun snapshot local enregistré (premier tick horaire à venir)"
+    fi
+    for target in LAN WEBDAV; do
+      epoch="$(backup_state_value "$backup_state_file" "LAST_EXPORT_${target}_EPOCH")"
+      if [ -n "$epoch" ]; then
+        age=$((now - epoch))
+        [ "$age" -le "$MAX_ARCHIVE_AGE" ] \
+          || die "dernière archive $target trop ancienne (${age}s > ${MAX_ARCHIVE_AGE}s) : vérifier nixlab-vault-export.timer"
+        log "OK : dernière archive $target enregistrée il y a ${age}s"
+      else
+        log_warn "aucune archive $target enregistrée (premier export quotidien à venir)"
+      fi
+    done
+  else
+    log_warn "état de sauvegarde absent ($backup_state_file) : premier passage à venir"
+  fi
+
+  log "snapshots locaux (informations) :"
+  incus storage volume snapshot list "$POOL" "$VOLUME_NAME" 2>/dev/null || true
 
   # Vérifie que l'adresse réellement attribuée correspond à l'adresse statique du flake.
   local vault_ip

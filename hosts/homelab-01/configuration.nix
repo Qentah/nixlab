@@ -11,6 +11,7 @@ in
     ./hardware-configuration.nix
     ./networking.nix
     ./incus.nix
+    ./backup.nix
   ];
 
   boot.loader.grub = {
