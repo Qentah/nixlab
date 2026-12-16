@@ -1,8 +1,79 @@
 #!/usr/bin/env bash
-# Hook Git pre-commit : rappelle de créer .ssh/connections.conf si absent.
+# Hook Git pre-commit : contrôles locaux avant commit, sans dépendre de Nix.
 # Activation (une fois par clone) :
 #   git config core.hooksPath .githooks
+#
+# Contrôles :
+#   - .ssh/connections.conf présent (scripts/check-connections.sh) ;
+#   - aucun secret ni paramètre local indexé ;
+#   - LF partout : aucun fichier texte indexé ne contient de CR ;
+#   - syntaxe des scripts .sh indexés (bash -n), et des .nix si Nix est présent.
 set -euo pipefail
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
-exec "$REPO_ROOT/scripts/check-connections.sh"
+cd "$REPO_ROOT"
+
+"$REPO_ROOT/scripts/check-connections.sh"
+
+# --- Fichiers secrets / locaux interdits dans l'index ---
+forbidden="$(
+  git diff --cached --name-only --diff-filter=ACMR -- \
+    '.ssh/*' 'secrets/*.env' 'secrets/*.token' 'secrets/*.conf' \
+    'secrets/*.age' 'secrets/*.age.*' \
+  | grep -Ev '^(\.ssh/connections\.conf\.example|secrets/caddy\.env\.example)$' || true
+)"
+if [ -n "$forbidden" ]; then
+  printf 'pre-commit: ERREUR — fichiers locaux/secrets indexés :\n%s\n' "$forbidden" >&2
+  printf '  retire-les de l index : git reset HEAD <fichier>\n' >&2
+  exit 1
+fi
+
+# --- Fins de ligne : LF partout (anciens et nouveaux fichiers) ---
+tmp_dir="$(mktemp -d)"
+trap 'rm -rf "$tmp_dir"' EXIT
+tmp_file="$tmp_dir/staged"
+
+cr_files=""
+while IFS= read -r path; do
+  [ -n "$path" ] || continue
+  git show ":$path" > "$tmp_file"
+  if LC_ALL=C grep -Iq $'\r' "$tmp_file"; then
+    cr_files="${cr_files}${path}"$'\n'
+    continue
+  fi
+  # Le blob indexé est normalisé par .gitattributes ; contrôler aussi le fichier
+  # réel du working tree (les \r Windows y subsistent souvent avant réindexation).
+  if [ -f "$path" ] && LC_ALL=C grep -Iq $'\r' "$path"; then
+    cr_files="${cr_files}${path}"$'\n'
+  fi
+done < <(git diff --cached --name-only --diff-filter=ACM)
+
+if [ -n "$cr_files" ]; then
+  printf 'pre-commit: ERREUR — CR (CRLF) détecté dans des fichiers indexés :\n%s\n' "$cr_files" >&2
+  printf '  normalise en LF (sed -i "s/\r$//" <fichier>) puis réindexe.\n' >&2
+  exit 1
+fi
+
+# --- Syntaxe des scripts Bash indexés (si bash est disponible) ---
+if command -v bash >/dev/null 2>&1 && bash -c ':' >/dev/null 2>&1; then
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    git show ":$path" > "$tmp_file"
+    if ! bash -n "$tmp_file"; then
+      printf 'pre-commit: ERREUR — syntaxe bash invalide : %s\n' "$path" >&2
+      exit 1
+    fi
+  done < <(git diff --cached --name-only --diff-filter=ACM -- '*.sh' 'scripts/*.env' '.githooks/*')
+fi
+
+# --- Syntaxe Nix des fichiers indexés (optionnel : Nix absent côté Windows) ---
+if command -v nix-instantiate >/dev/null 2>&1; then
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    git show ":$path" > "$tmp_file"
+    if ! nix-instantiate --parse "$tmp_file" >/dev/null; then
+      printf 'pre-commit: ERREUR — syntaxe Nix invalide : %s\n' "$path" >&2
+      exit 1
+    fi
+  done < <(git diff --cached --name-only --diff-filter=ACM -- '*.nix')
+fi

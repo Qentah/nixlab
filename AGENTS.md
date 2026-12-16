@@ -17,7 +17,10 @@
 | Instance | `vault-01` (conteneur LXC NixOS), Vaultwarden sur `0.0.0.0:8222` |
 | Domaine de base | `nixlab.qenta.fr` → `https://vault.nixlab.qenta.fr:443`, `https://incus.nixlab.qenta.fr:8443` |
 | Réseau Incus | bridge `incusbr0`, `10.20.10.0/24`, passerelle `10.20.10.1`, `vault-01` = `10.20.10.20` |
-| IP LAN hôte | fournie par DHCP, lue via `NIXLAB_SSH_HOST` (`.ssh/connections.conf`) |
+| Réseau hôte | tout automatique via DHCP (adresse, passerelle, DNS) ; seule l'IP de l'hôte est définie dans la conf (`NIXLAB_SSH_HOST`, réservation DHCP) |
+| Rollback / état | aucun rollback dans le code : toute remise à zéro est faite directement sur l'hôte puis reconstruite sainement depuis le dépôt |
+| Rebuild | optimisé et scopé : ne reconstruire que le modifié (étapes `deploy.sh`, cache Nix, SHA-256 image), écritures atomiques |
+| Fins de ligne | LF partout, anciens et nouveaux fichiers (attention aux `\r` Windows, notamment clés : normalisation type `bootstrap-host.sh`) |
 | Image de base | alias Incus `nixlab-nixos` (tarball NixOS, `system.build.tarball`) |
 | Stockage | pool Incus Btrfs `nixlab-btrfs` (8 GiB), volume `nixlab-vaultwarden` → `/var/lib/vaultwarden` |
 | Admin | utilisateur `admin` (SSH par clé, sudo wheel sans mot de passe dans les conteneurs) |
@@ -32,8 +35,15 @@
 - Poste de développement : **Windows**. Ne jamais lancer de commande Nix ou Linux
   de déploiement depuis ce poste. Validation locale possible : `bash -n scripts/*.sh`
   (si Bash/WSL disponible) et relecture statique.
-- `.gitattributes` impose **LF partout** (`* text=auto eol=lf`) : tout nouveau fichier
-  doit être en LF.
+- **LF partout, ancien comme nouveau fichier** : `.gitattributes` impose
+  `* text=auto eol=lf`. Windows ajoute parfois des `\r` (notamment à la création ou
+  au transfert de clés SSH et de fichiers générés), ce qui casse Bash, Nix et SSH.
+  Normaliser à l'écriture avec `sed 's/\r$//'` + fichier temporaire + `mv`
+  atomique, comme `scripts/bootstrap-host.sh` avant de composer `authorized_keys`
+  ; ne jamais committer de CRLF et vérifier les octets en cas de doute.
+- Hook local `git config core.hooksPath .githooks` : `.githooks/pre-commit` exécute
+  `scripts/check-connections.sh` puis refuse les secrets/paramètres locaux indexés,
+  tout CR (LF partout) et la syntaxe Bash/Nix invalide (contrôles Nix conditionnels).
 - Accès SSH autonome à l'hôte : clé `~/.ssh/id_ed25519` du poste installée dans
   `authorized_keys` de `admin@<NIXLAB_SSH_HOST>`. Commandes non interactives :
   `ssh -o BatchMode=yes admin@<ip> '...'`.
@@ -86,6 +96,12 @@ Poste opérateur (Windows)
 
 - Les conteneurs partagent le noyau de l'hôte : séparation de services, **pas**
   l'isolation de VM. Pas de HA, pas de sauvegarde fournie par le dépôt.
+- Réseau LAN de l'hôte : **tout est automatique via DHCP** (adresse, passerelle,
+  DNS gérés par NetworkManager) ; la seule valeur connue de la conf est l'IP LAN
+  de l'hôte (`NIXLAB_SSH_HOST` dans `.ssh/connections.conf`, réservation DHCP,
+  exposée par `nixlab.network.hostLanIp`) pour qualifier Caddy et les
+  vérifications. Le réseau interne Incus (bridge, sous-réseau, IP de `vault-01`)
+  reste un domaine séparé déclaré dans `nixlab.network.*`.
 - Le port `8222` est ouvert dans le pare-feu du conteneur pour le trafic du bridge
   uniquement ; contrôle négatif explicite dans `deploy.sh verify` sur `HOST_LAN_IP:8222`.
 - Pare-feu hôte : `22` (SSH), `80` (redirection HTTPS), `443` (Vaultwarden),
@@ -172,7 +188,7 @@ modules/common.nix                 Options nixlab.* partagées (source de vérit
 modules/container-base.nix         Socle NixOS des conteneurs
 hosts/homelab-01/configuration.nix Composition système de l'hôte (admin, Caddy, pare-feu)
 hosts/homelab-01/hardware-configuration.nix  Généré — ne pas modifier à la main
-hosts/homelab-01/networking.nix    Réseau LAN hôte (NetworkManager, DHCP sur ens18)
+hosts/homelab-01/networking.nix    Réseau LAN hôte : NetworkManager en DHCP intégral, aucune IP/passerelle/DNS statique
 hosts/homelab-01/incus.nix         Daemon, preseed (bridge, pool, profil), écoute loopback
 containers/base/configuration.nix  Modèle d'image minimal (DHCP)
 containers/vaultwarden/configuration.nix  Vaultwarden :8222, réseau statique, pare-feu
@@ -188,6 +204,7 @@ scripts/bootstrap-windows.ps1      Bootstrap Windows : clone distant, clé Ed255
 scripts/provision-ssh.sh           Provisionnement des paramètres SSH et de la clé publique
 secrets/caddy.env.example          Exemple sans secret du token DNS Caddy
 .ssh/connections.conf.example      Modèle des paramètres SSH locaux (ignoré par Git)
+.githooks/pre-commit              Hook : connexions, secrets, LF partout, syntaxe Bash/Nix
 ```
 
 - `hardware-configuration.nix` est généré : ne jamais l'éditer manuellement.
@@ -222,6 +239,18 @@ ferait échouer le boot du service si l'env était absent).
 - `build-image.sh` n'a pas besoin d'être lancé séparément avant `all`.
 - Comportement idempotent visé : seconde exécution sans effet destructeur ;
   l'étape `image` saute extraction/import si le SHA-256 du tarball est inchangé.
+  Même logique de réutilisation pour le volume, le device `data` et les secrets
+  déjà présents ; le cache/store Nix évite de reconstruire l'identique.
+- **Rebuild optimisé, scopé et atomique** : toujours cibler l'étape la plus
+  étroite qui couvre le changement (`configs` pour une modification applicative,
+  etc.) plutôt que `all` ; ne jamais reconstruire l'inchangé. Les fichiers
+  critiques (secrets, `authorized_keys`) sont écrits via fichier temporaire puis
+  `mv` atomique.
+- **Aucun rollback dans le code** : les scripts ne prévoient ni annulation ni
+  retour arrière. Pour réinitialiser un état, effectuer l'opération destructive
+  directement sur l'hôte (supprimer l'image, l'instance, le volume ou le fichier
+  d'état concerné), puis reconstruire sainement depuis le dépôt avec l'étape
+  `deploy.sh` adaptée.
 - Incus attend un **répertoire** extrait `rootfs/`, pas un fichier nommé `rootfs`.
 
 ---
@@ -273,6 +302,10 @@ nix flake check
 
 `./scripts/deploy.sh all` uniquement pour une installation ou un déploiement complet.
 
+En cas d'état incohérent, aucun rollback automatisé : détruire directement
+l'élément concerné sur l'hôte, puis relancer l'étape `deploy.sh` correspondante
+pour reconstruire l'état sain depuis le dépôt.
+
 ---
 
 ## 11. Invariants, recommandations connues et pièges
@@ -287,6 +320,22 @@ nix flake check
 - Un seul orchestrateur de référence : `deploy.sh` (Bash). `setup.ps1` reste un
   parcours de préparation secondaire — ne pas en faire un second orchestrateur.
 - Pas de nouvelle couche d'abstraction sans besoin opérationnel démontré.
+- **Réseau de l'hôte** : tout est configuré automatiquement via DHCP (adresse,
+  passerelle, DNS) ; la seule exception est l'IP LAN de l'hôte définie dans la
+  configuration (`NIXLAB_SSH_HOST` / `nixlab.network.hostLanIp`, réservation DHCP).
+  Ne jamais coder en dur d'interface, d'adresse, de passerelle ou de DNS côté hôte ;
+  le réseau interne Incus reste déclaré dans `nixlab.network.*`.
+- **Aucun rollback** : ne jamais ajouter de logique de rollback/annulation dans
+  le code ; toute opération destructive se fait directement sur l'hôte et l'état
+  sain est reconstruit à partir du dépôt (`deploy.sh`).
+- **Rebuild optimisé et scopé (atomique)** : privilégier l'étape `deploy.sh` la
+  plus étroite, réutiliser tout ce qui est inchangé (cache Nix, image SHA-256,
+  volume/device/secret existants) et basculer les écritures critiques par
+  fichier temporaire + `mv` ; ne jamais relancer une reconstruction globale sans
+  besoin.
+- **LF partout** : anciens et nouveaux fichiers ; normaliser les sorties
+  Windows (`\r`, notamment clés) selon le motif `bootstrap-host.sh`
+  (`sed 's/\r$//'` + `mv` atomique) — voir §2.
 
 ### Recommandations d'évolution connues (revue d'architecture, non appliquées)
 
@@ -336,6 +385,11 @@ nix flake check
   de restart (avant `start-limit-hit`) : ne jamais conclure trop tôt.
 - `$?` après un pipeline = code de sortie du **dernier** maillon ; capturer le vrai
   exit avec `${PIPESTATUS[0]}` (bash), sinon un échec masqué passe inaperçu.
+- Windows/CRLF : un fichier généré ou transféré depuis Windows (clé publique
+  `*.pub`, `authorized_keys`, config SSH) peut contenir des `\r` qui cassent Bash,
+  Nix et SSH ; normaliser via `sed 's/\r$//'` avant écriture, comme
+  `scripts/bootstrap-host.sh` (`awk` de dédoublonnage + `mv` atomique). Côté Nix,
+  `modules/container-base.nix` retire aussi le `\r` final des clés lues.
 - `flake.regenerate-lock` n'existe dans **aucune** version de Nix (attribut
   halluciné) : un tel bloc dans `flake.nix` fait échouer toute évaluation du flake.
 - `send_to_terminal` ne peut pas envoyer de caractères de contrôle (Ctrl+C, Échap) :
@@ -362,6 +416,10 @@ Après un déploiement explicitement demandé :
 ./scripts/deploy.sh verify    # doit être 100 % vert, contrôle négatif 8222 inclus
 ```
 
+Pour un changement localisé, valider d'abord la seule configuration ou étape
+concernée ; n'escalader vers la checklist complète que si nécessaire. Avant
+commit, vérifier les fins de ligne (`git diff --check`, aucun `\r`).
+
 Localement (Windows) : `bash -n scripts/*.sh` si Bash est disponible, sinon
 relecture statique. L'absence d'hôte Incus empêche de conclure à un déploiement
 réel réussi — le dire explicitement plutôt que de prétendre au contraire.
@@ -379,3 +437,5 @@ réel réussi — le dire explicitement plutôt que de prétendre au contraire.
 | **Volume Incus** | Volume de stockage persistant attaché à une instance (ici `nixlab-vaultwarden`). |
 | **Contrôle négatif** | Vérification qu'une exposition **ne doit pas** exister (ex. `HOST_LAN_IP:8222` injoignable). |
 | **Évaluation impure** | Évaluation Nix lisant l'environnement hôte (`NIXLAB_SSH_HOST`) ; requise pour les builds de conteneurs et `facts.nix`. |
+| **Rebuild scopé (atomique)** | Reconstruction limitée au périmètre modifié (étape `deploy.sh` et configuration concernées), en réutilisant l'état/les artefacts inchangés ; bascule atomique des fichiers critiques par temporaire + `mv`. |
+| **Sans rollback** | Règle de conception : aucune annulation automatique dans le code ; la remise à zéro est faite directement sur l'hôte, puis l'état sain est reconstruit depuis le dépôt. |
