@@ -10,7 +10,15 @@ die() { printf '[%s] ERREUR : %s\n' "${LOG_PREFIX:-nixlab}" "$*" >&2; exit 1; }
 # SSH courante peut ne pas avoir le groupe incus-admin actif après un
 # nixos-rebuild switch (groupes fixés au login). L'import/delete exigeaient
 # déjà root ; on uniformise pour éviter les « permission denied » sur le socket.
-incus() { sudo incus "$@"; }
+# En contexte root (service systemd), sudo est absent/inutile : on appelle
+# incus directement.
+incus() {
+  if [ "$(id -u)" -eq 0 ]; then
+    command incus "$@"
+  else
+    sudo incus "$@"
+  fi
+}
 
 # Exige une commande dans le PATH.
 require_cmd() {
