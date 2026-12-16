@@ -159,5 +159,9 @@ in
     externalInterface = "ens18";
   };
 
+  # Agent invité QEMU : permet à Proxmox VE de communiquer avec la VM
+  # (rapport d'IP, arrêt propre, etc.). Requis car l'hôte tourne dans une VM PVE.
+  services.qemuGuest.enable = true;
+
   system.stateVersion = "26.11";
 }

@@ -575,6 +575,11 @@ pour reconstruire l'état sain depuis le dépôt.
 
 - `incus image import` depuis un **répertoire** exige euid root (le groupe
   `incus-admin` ne suffit pas) → sudo dans `build-image.sh`.
+- Hôte dans une VM Proxmox VE : activer `services.qemuGuest.enable = true` dans
+  `hosts/homelab-01/configuration.nix` pour que l'agent invité QEMU soit en
+  service (rapport d'IP, arrêt propre). Sans lui, PVE affiche « L'agent invité
+  n'est pas en service ». Ne pas confondre avec l'agent invité Incus (réservé
+  aux VM, pas aux conteneurs LXC).
 - Session SSH et groupe `incus-admin` : le groupe est appliqué par le
   `nixos-rebuild switch` de l'étape `host`, mais la session SSH courante a
   fixé ses groupes supplémentaires au login (avant le rebuild) ; le socket
