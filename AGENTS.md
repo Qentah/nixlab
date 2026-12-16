@@ -575,6 +575,13 @@ pour reconstruire l'état sain depuis le dépôt.
 
 - `incus image import` depuis un **répertoire** exige euid root (le groupe
   `incus-admin` ne suffit pas) → sudo dans `build-image.sh`.
+- Session SSH et groupe `incus-admin` : le groupe est appliqué par le
+  `nixos-rebuild switch` de l'étape `host`, mais la session SSH courante a
+  fixé ses groupes supplémentaires au login (avant le rebuild) ; le socket
+  `/var/lib/incus/unix.socket` est alors inaccessible (`permission denied`).
+  Toutes les invocations `incus` passent donc par le wrapper `incus()` de
+  `scripts/lib.sh` (préfixe `sudo`), y compris les helpers partagés. Ne pas
+  appeler `incus` directement sans ce wrapper dans les scripts d'exploitation."
 - Chemins du store Nix extraits = répertoires `0555` : `rm -rf` échoue même pour le
   propriétaire (set -e tue le script) → `rm -rf ... 2>/dev/null || sudo rm -rf`.
 - Conteneur LXC : le sandbox Nix échoue (« kernel namespaces ») →

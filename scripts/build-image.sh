@@ -117,11 +117,11 @@ YAML
 # L'import en lecture seule (list) reste en utilisateur courant.
 if [ -n "$IMAGE_FINGERPRINT" ]; then
   log "suppression de l ancienne image $IMAGE_ALIAS ($IMAGE_FINGERPRINT)…"
-  sudo incus image delete "$IMAGE_FINGERPRINT"
+  incus image delete "$IMAGE_FINGERPRINT"
 fi
 
 log "import dans Incus (alias $IMAGE_ALIAS)…"
-sudo incus image import "$WORK" --alias "$IMAGE_ALIAS"
+incus image import "$WORK" --alias "$IMAGE_ALIAS"
 
 log "images disponibles :"
 incus image list

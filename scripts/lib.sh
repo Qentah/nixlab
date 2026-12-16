@@ -6,6 +6,12 @@ log() { printf '[%s] %s\n' "${LOG_PREFIX:-nixlab}" "$*"; }
 log_warn() { printf '[%s] AVERTISSEMENT : %s\n' "${LOG_PREFIX:-nixlab}" "$*" >&2; }
 die() { printf '[%s] ERREUR : %s\n' "${LOG_PREFIX:-nixlab}" "$*" >&2; exit 1; }
 
+# Wrapper : toutes les invocations « incus » passent par sudo, car la session
+# SSH courante peut ne pas avoir le groupe incus-admin actif après un
+# nixos-rebuild switch (groupes fixés au login). L'import/delete exigeaient
+# déjà root ; on uniformise pour éviter les « permission denied » sur le socket.
+incus() { sudo incus "$@"; }
+
 # Exige une commande dans le PATH.
 require_cmd() {
   command -v "$1" >/dev/null 2>&1 || die "commande « $1 » introuvable (installer via nix/environment)"
