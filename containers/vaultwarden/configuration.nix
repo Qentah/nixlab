@@ -2,8 +2,9 @@
 # Jamais exposé sur le LAN : uniquement accessible via le proxy Caddy de
 # l'hôte, qui relaie depuis le bridge Incus vers 8222 (voir configuration.nix
 # de l'hôte et nixlab.baseDomain).
-# Inscriptions fermées (SIGNUPS_ALLOWED = false) ; les comptes sont créés
-# par l'admin via l interface d administration.
+# Inscriptions ouvertes (SIGNUPS_ALLOWED = true) pour permettre la création
+# de comptes et la connexion. Les comptes peuvent aussi être créés par l'admin
+# via l'interface d'administration.
 # Le module Vaultwarden est injecté par le flake (vaultwardenModule).
 { config, ... }:
 
@@ -21,7 +22,7 @@ in
       # URL publique annoncée aux clients. Le port public mène à Caddy ; le
       # port Vaultwarden 8222 reste uniquement interne au bridge Incus.
       DOMAIN = "https://vault.${cfg.baseDomain}:${toString cfg.vaultPublicPort}";
-      SIGNUPS_ALLOWED = false;
+      SIGNUPS_ALLOWED = true;
       # IP réelle du client derrière Caddy : Caddy positionne X-Forwarded-For.
       # IP_HEADER doit correspondre à un en-tête réellement envoyé par le proxy,
       # sinon Vaultwarden journalise « IP_HEADER config seems to be invalid ».
