@@ -1,7 +1,6 @@
 # Identifiants et paramètres de connexion SSH locaux (ne jamais committer)
-# Voir README.md, section « Accès SSH rapide ».
+# Voir AGENTS.md, § 10 « Parcours opérateur ».
 .ssh/*
-!.ssh/README.md
 !.ssh/connections.conf.example
 
 # Liens de build Nix (résultats locaux des constructions de flakes)

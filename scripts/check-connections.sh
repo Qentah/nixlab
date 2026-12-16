@@ -26,6 +26,6 @@ echo "Ce fichier est local et ignoré par Git ; il détient les vraies valeurs" 
 echo "SSH de cette machine (hôte, utilisateur, mot de passe, port)." >&2
 echo "Crée-le à partir du gabarit :" >&2
 echo "  cp \"$EXAMPLE\" \"$CONF\"" >&2
-echo "puis adapte les valeurs (voir README.md, section « Accès SSH rapide »)." >&2
+echo "puis adapte les valeurs (voir AGENTS.md, § 10 « Parcours opérateur »)." >&2
 echo "Ne jamais committer $CONF." >&2
 exit 1

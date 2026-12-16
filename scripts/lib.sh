@@ -1,6 +1,6 @@
 # Helpers partagés des scripts d'exploitation NixLab. À sourcer APRÈS lab.env.
 # Une sonde, un correctif : tous les scripts en bénéficient (localité).
-# Voir GLOSSARY.md.
+# Voir AGENTS.md (§ 7, arborescence).
 
 log() { printf '[%s] %s\n' "${LOG_PREFIX:-nixlab}" "$*"; }
 log_warn() { printf '[%s] AVERTISSEMENT : %s\n' "${LOG_PREFIX:-nixlab}" "$*" >&2; }
