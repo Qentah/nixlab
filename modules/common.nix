@@ -121,8 +121,9 @@ in
     };
 
     # Sauvegardes de Vaultwarden : snapshots froids horaires locaux (Btrfs COW)
-    # et exports complets quotidiens chiffrés vers le stockage LAN et le WebDAV
-    # distant. Voir hosts/homelab-01/backup.nix et scripts/backup.sh.
+    # et exports complets quotidiens chiffrés vers les cibles distantes déclarées
+    # hors dépôt dans /etc/nixlab/backup.conf (fichier unique : blocs INI [nom]
+    # = remote rclone + path + day). Voir hosts/homelab-01/backup.nix et scripts/backup.sh.
     backup = {
       snapshotPrefix = lib.mkOption {
         type = lib.types.str;
@@ -144,24 +145,8 @@ in
         type = lib.types.str;
         default = "nixlab-vaultwarden-full";
         description = ''
-          Préfixe des archives complètes quotidiennes exportées hors site
-          (stockage LAN et WebDAV distant).
-        '';
-      };
-      lanKeep = lib.mkOption {
-        type = lib.types.int;
-        default = 7;
-        description = ''
-          Nombre d'archives complètes quotidiennes conservées sur le stockage
-          LAN (SMB3/FTP via rclone) : les 7 derniers jours en full.
-        '';
-      };
-      webdavKeep = lib.mkOption {
-        type = lib.types.int;
-        default = 2;
-        description = ''
-          Nombre d'archives complètes quotidiennes conservées sur le WebDAV
-          distant : les 2 derniers jours.
+          Préfixe des archives complètes quotidiennes exportées vers les cibles
+          actives déclarées dans /etc/nixlab/backup.conf.
         '';
       };
       dailySchedule = lib.mkOption {
@@ -205,14 +190,6 @@ in
       {
         assertion = cfg.backup.localKeep >= 1;
         message = "nixlab.backup.localKeep doit être un entier positif (nombre de snapshots horaires conservés).";
-      }
-      {
-        assertion = cfg.backup.lanKeep >= 1;
-        message = "nixlab.backup.lanKeep doit être un entier positif (archives full conservées sur le LAN).";
-      }
-      {
-        assertion = cfg.backup.webdavKeep >= 1;
-        message = "nixlab.backup.webdavKeep doit être un entier positif (archives full conservées sur le WebDAV).";
       }
       {
         assertion = cfg.backup.maxSnapshotAgeSeconds >= 1 && cfg.backup.maxArchiveAgeSeconds >= 1;

@@ -31,8 +31,6 @@ builtins.concatStringsSep "" [
   (line "SNAPSHOT_PREFIX" n.backup.snapshotPrefix)
   (line "FULL_PREFIX" n.backup.fullPrefix)
   (line "LOCAL_KEEP" n.backup.localKeep)
-  (line "LAN_KEEP" n.backup.lanKeep)
-  (line "WEBDAV_KEEP" n.backup.webdavKeep)
   (line "MAX_SNAPSHOT_AGE" n.backup.maxSnapshotAgeSeconds)
   (line "MAX_ARCHIVE_AGE" n.backup.maxArchiveAgeSeconds)
   (line "ADMIN_USER" n.adminUser)

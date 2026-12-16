@@ -1,14 +1,16 @@
 # Sauvegardes de Vaultwarden :
 # - snapshot froid horaire local du volume Btrfs (service arrêté, snapshot COW,
 #   service redémarré) — rétention cf. nixlab.backup.localKeep (168 = 7 j × 24 h) ;
-# - export complet quotidien chiffré (age) du dernier snapshot vers le stockage
-#   LAN (SMB3/FTP via rclone, rétention nixlab.backup.lanKeep = 7) et le WebDAV
-#   distant (rétention nixlab.backup.webdavKeep = 2).
-# Les constantes viennent de nixlab.* (modules/common.nix) ; les cibles et le
-# destinataire (clé publique SSH de l'opérateur ou clé age) vivent hors store
-# dans /etc/nixlab/backup.env et la configuration rclone dans
-# /etc/nixlab/rclone.conf (0600, créés vides au boot, remplis par deploy.sh host
-# depuis ~/.config/nixlab/ sur l'hôte).
+# - export complet quotidien chiffré (age) du dernier snapshot vers les blocs
+#   [nom] actifs de /etc/nixlab/backup.conf (fichier unique INI : réglages
+#   rclone + path = sous-chemin + day = rétention ; lignes/blocs commentés
+#   ignorés ; pass obscurci au déploiement ; ajout/suppression/modification
+#   libres).
+# Les constantes viennent de nixlab.* (modules/common.nix) ; les cibles, la
+# configuration rclone et le destinataire (clé publique SSH de l'opérateur ou
+# clé age) vivent hors store dans /etc/nixlab/backup.conf (0640 root:wheel) et
+# /etc/nixlab/age-recipient.pub (0644), remplis par deploy.sh host depuis
+# ~/.config/nixlab/ sur l'hôte.
 { config, lib, pkgs, ... }:
 
 let
@@ -48,10 +50,9 @@ let
     export SNAPSHOT_PREFIX=${lib.escapeShellArg cfg.backup.snapshotPrefix}
     export FULL_PREFIX=${lib.escapeShellArg cfg.backup.fullPrefix}
     export LOCAL_KEEP=${toString cfg.backup.localKeep}
-    export LAN_KEEP=${toString cfg.backup.lanKeep}
-    export WEBDAV_KEEP=${toString cfg.backup.webdavKeep}
     export MAX_SNAPSHOT_AGE=${toString cfg.backup.maxSnapshotAgeSeconds}
     export MAX_ARCHIVE_AGE=${toString cfg.backup.maxArchiveAgeSeconds}
+    export NIXLAB_BACKUP_CONF_FILE=/etc/nixlab/backup.conf
     source ${../../scripts/lib.sh}
     source ${../../scripts/backup.sh}
     nixlab_backup_main "$@"
@@ -69,12 +70,15 @@ in
   ];
 
   # Fichiers de configuration hors store (jamais dans Git ni le store Nix) :
-  # tmpfiles les crée vides en 0600 au boot ; deploy.sh host les remplit
-  # depuis ~/.config/nixlab/ s'ils existent. scripts/backup.sh les lit.
+  # tmpfiles les crée au boot ; deploy.sh host les remplit depuis
+  # ~/.config/nixlab/ s'ils existent. scripts/backup.sh les lit.
+  # /etc/nixlab est 0755 pour que deploy.sh verify (admin) lise le fichier
+  # fusionné 0640 root:wheel (admin est dans wheel) et age-recipient.pub 0644 ;
+  # les autres secrets restent en 0600 root.
   systemd.tmpfiles.rules = [
-    "d /etc/nixlab 0700 root root -"
-    "f /etc/nixlab/backup.env 0600 root root -"
-    "f /etc/nixlab/rclone.conf 0600 root root -"
+    "d /etc/nixlab 0755 root root -"
+    # Fichier unique : cibles actives + configuration rclone (identifiants).
+    "f /etc/nixlab/backup.conf 0640 root wheel -"
     # Clé PUBLIQUE SSH de l'opérateur (destinataire age), provisionnée hors dépôt.
     "f /etc/nixlab/age-recipient.pub 0644 root root -"
     # État non secret des derniers succès (lu par deploy.sh verify).
@@ -101,9 +105,9 @@ in
     };
   };
 
-  # --- Export complet quotidien chiffré (LAN + WebDAV) ---
+  # --- Export complet quotidien chiffré vers les cibles déclarées ---
   systemd.services.nixlab-vault-export = {
-    description = "Export complet quotidien chiffré de Vaultwarden (LAN + WebDAV)";
+    description = "Export complet quotidien chiffré de Vaultwarden (cibles distantes déclarées)";
     serviceConfig = {
       Type = "oneshot";
       Nice = 10;

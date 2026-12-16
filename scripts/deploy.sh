@@ -41,7 +41,7 @@ step_host() {
   # Installer le secret avant le switch : le redémarrage de Caddy pendant
   # l activation NixOS doit déjà pouvoir lire son EnvironmentFile.
   if [ -s "$HOME/.config/nixlab/caddy.env" ]; then
-    sudo install -d -m 0700 /etc/nixlab
+    sudo install -d -m 0755 /etc/nixlab
     sudo install -m 0600 "$HOME/.config/nixlab/caddy.env" /etc/nixlab/caddy.env
     log "secret DNS Caddy installé (/etc/nixlab/caddy.env)"
   elif sudo test -s /etc/nixlab/caddy.env; then
@@ -51,25 +51,40 @@ step_host() {
   fi
 
   # Configuration de sauvegarde hors site (optionnelle tant que non fournie) :
-  # ~/.config/nixlab/backup.env + rclone.conf → /etc/nixlab/ en 0600.
-  # Les unités nixlab-vault-export échouent tant que ces fichiers manquent.
-  if [ -s "$HOME/.config/nixlab/backup.env" ]; then
-    sudo install -d -m 0700 /etc/nixlab
-    sudo install -m 0600 "$HOME/.config/nixlab/backup.env" /etc/nixlab/backup.env
-    log "configuration de sauvegarde installée (/etc/nixlab/backup.env)"
-  elif sudo test -s /etc/nixlab/backup.env; then
-    log "configuration de sauvegarde déjà présente (/etc/nixlab/backup.env)"
+  # fichier source ~/.config/nixlab/backup.conf (blocs [nom] : rclone + path +
+  # day, pass en clair) → /etc/nixlab/backup.conf avec les valeurs `pass`
+  # obscurcies par rclone (0640 root:wheel, lisible par admin/wheel pour verify).
+  # Les unités nixlab-vault-export échouent tant que ce fichier manque.
+  if [ -s "$HOME/.config/nixlab/backup.conf" ]; then
+    local conf_tmp line prefix value obscured
+    local -a rclone_cmd
+    if command -v rclone >/dev/null 2>&1; then
+      rclone_cmd=(rclone)
+    else
+      rclone_cmd=(nix --extra-experimental-features 'nix-command flakes' shell nixpkgs#rclone -c rclone)
+    fi
+    conf_tmp="$(mktemp)"
+    chmod 600 "$conf_tmp"
+    while IFS= read -r line || [ -n "$line" ]; do
+      line="${line%$'\r'}"
+      if [[ "$line" =~ ^([[:space:]]*pass[[:space:]]*=[[:space:]]*)(.*)$ ]] && [ -n "${BASH_REMATCH[2]}" ]; then
+        prefix="${BASH_REMATCH[1]}"
+        value="${BASH_REMATCH[2]}"
+        obscured="$(printf '%s' "$value" | "${rclone_cmd[@]}" obscure -)" \
+          || { rm -f "$conf_tmp"; die "échec de rclone obscure pour une ligne pass de backup.conf"; }
+        printf '%s%s\n' "$prefix" "$obscured" >> "$conf_tmp"
+      else
+        printf '%s\n' "$line" >> "$conf_tmp"
+      fi
+    done < "$HOME/.config/nixlab/backup.conf"
+    sudo install -d -m 0755 /etc/nixlab
+    sudo install -g wheel -m 0640 "$conf_tmp" /etc/nixlab/backup.conf
+    rm -f "$conf_tmp"
+    log "configuration de sauvegarde installée (/etc/nixlab/backup.conf, pass obscurcis)"
+  elif sudo test -s /etc/nixlab/backup.conf; then
+    log "configuration de sauvegarde déjà présente (/etc/nixlab/backup.conf)"
   else
-    log_warn "backup.env absent : les exports hors site échoueront tant que ~/.config/nixlab/backup.env n'est pas fourni"
-  fi
-  if [ -s "$HOME/.config/nixlab/rclone.conf" ]; then
-    sudo install -d -m 0700 /etc/nixlab
-    sudo install -m 0600 "$HOME/.config/nixlab/rclone.conf" /etc/nixlab/rclone.conf
-    log "configuration rclone installée (/etc/nixlab/rclone.conf)"
-  elif sudo test -s /etc/nixlab/rclone.conf; then
-    log "configuration rclone déjà présente (/etc/nixlab/rclone.conf)"
-  else
-    log_warn "rclone.conf absent : les exports hors site échoueront tant que ~/.config/nixlab/rclone.conf n'est pas fourni"
+    log_warn "backup.conf absent : les exports hors site échoueront tant que ~/.config/nixlab/backup.conf n'est pas fourni"
   fi
 
   # Destinataire de chiffrement age : clé PUBLIQUE SSH de l'opérateur (jamais
@@ -85,12 +100,12 @@ step_host() {
   if [ -n "$recipient_src" ]; then
     recipient_tmp="$(mktemp)"
     sed 's/\r$//' "$recipient_src" > "$recipient_tmp"
-    if grep -Eq '^(ssh-ed25519|ssh-rsa) ' "$recipient_tmp"; then
-      sudo install -d -m 0700 /etc/nixlab
+    if grep -Eq '^(ssh-ed25519|ssh-rsa) |^age1[0-9a-z]+' "$recipient_tmp"; then
+      sudo install -d -m 0755 /etc/nixlab
       sudo install -m 0644 "$recipient_tmp" /etc/nixlab/age-recipient.pub
-      log "clé publique SSH opérateur installée comme destinataire age (/etc/nixlab/age-recipient.pub)"
+      log "destinataire age installé (/etc/nixlab/age-recipient.pub : SSH ou age1…)"
     else
-      log_warn "clé publique destinataire age ignorée (ssh-ed25519/ssh-rsa attendu) : $recipient_src"
+      log_warn "destinataire age ignoré (clé ssh-ed25519/ssh-rsa ou age1… attendue) : $recipient_src"
     fi
     rm -f "$recipient_tmp"
   elif sudo test -s /etc/nixlab/age-recipient.pub; then
@@ -279,12 +294,15 @@ step_verify() {
   # (/var/lib/nixlab/backup-state.env, 0644). Absence = premier passage encore
   # à venir (avertissement) ; clé présente et périmée = échec bloquant.
   local backup_state_file="/var/lib/nixlab/backup-state.env"
-  local now epoch age
+  local backup_conf_file="/etc/nixlab/backup.conf"
+  local backup_state_ok=0 now epoch age targets_checked
+  local line target_name state_key
   now="$(date +%s)"
   backup_state_value() { # backup_state_value <fichier> <clé>
     awk -F= -v k="$2" '$1 == k { print $2; exit }' "$1" 2>/dev/null || true
   }
   if [ -r "$backup_state_file" ] && grep -q . "$backup_state_file" 2>/dev/null; then
+    backup_state_ok=1
     epoch="$(backup_state_value "$backup_state_file" LAST_SNAPSHOT_EPOCH)"
     if [ -n "$epoch" ]; then
       age=$((now - epoch))
@@ -294,19 +312,43 @@ step_verify() {
     else
       log_warn "aucun snapshot local enregistré (premier tick horaire à venir)"
     fi
-    for target in LAN WEBDAV; do
-      epoch="$(backup_state_value "$backup_state_file" "LAST_EXPORT_${target}_EPOCH")"
+  else
+    log_warn "état de sauvegarde absent ($backup_state_file) : premier passage à venir"
+  fi
+
+  # Cibles actives : blocs [nom] non commentés du fichier fusionné (les blocs
+  # commentés sont ignorés). Le nom pilote LAST_EXPORT_<NOM>_EPOCH.
+  targets_checked=0
+  if [ -r "$backup_conf_file" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      line="${line%$'\r'}"
+      line="${line#"${line%%[![:space:]]*}"}"
+      line="${line%"${line##*[![:space:]]}"}"
+      case "$line" in
+        ''|'#'*) continue ;;
+        \[*\]) ;;
+        *) continue ;;
+      esac
+      target_name="${line#[}"
+      target_name="${target_name%]}"
+      targets_checked=$((targets_checked + 1))
+      state_key="$(printf '%s' "$target_name" | tr '[:lower:]-' '[:upper:]_')"
+      epoch=""
+      if [ "$backup_state_ok" -eq 1 ]; then
+        epoch="$(backup_state_value "$backup_state_file" "LAST_EXPORT_${state_key}_EPOCH")"
+      fi
       if [ -n "$epoch" ]; then
         age=$((now - epoch))
         [ "$age" -le "$MAX_ARCHIVE_AGE" ] \
-          || die "dernière archive $target trop ancienne (${age}s > ${MAX_ARCHIVE_AGE}s) : vérifier nixlab-vault-export.timer"
-        log "OK : dernière archive $target enregistrée il y a ${age}s"
+          || die "dernière archive $target_name trop ancienne (${age}s > ${MAX_ARCHIVE_AGE}s) : vérifier nixlab-vault-export.timer"
+        log "OK : dernière archive $target_name enregistrée il y a ${age}s"
       else
-        log_warn "aucune archive $target enregistrée (premier export quotidien à venir)"
+        log_warn "aucune archive $target_name enregistrée (premier export quotidien à venir)"
       fi
-    done
-  else
-    log_warn "état de sauvegarde absent ($backup_state_file) : premier passage à venir"
+    done < "$backup_conf_file"
+  fi
+  if [ "$targets_checked" -eq 0 ]; then
+    log_warn "aucune cible hors site configurée dans $backup_conf_file (sauvegardes distantes non configurées)"
   fi
 
   log "snapshots locaux (informations) :"

@@ -2,18 +2,20 @@
 # Sauvegardes de Vaultwarden :
 #   - snapshot froid horaire local du volume Btrfs (service arrêté → sync →
 #     snapshot COW → redémarrage systématique, rétention 7 j = 168) ;
-#   - export complet quotidien chiffré (age) du dernier snapshot vers le
-#     stockage LAN (SMB3/FTP via rclone, 7 jours en full) et le WebDAV distant
-#     (2 jours), chaque archive étant autonome (pas d'incrémental hors hôte) ;
+#   - export complet quotidien chiffré (age) du dernier snapshot vers les cibles
+#     distantes actives déclarées dans /etc/nixlab/backup.conf (blocs [nom]
+#     non commentés : réglages rclone + path + day) — chaque archive autonome
+#     (pas d'incrémental hors hôte) ;
 #   - restauration locale explicite et drill d'intégrité non destructif.
 #
 # Sous-commandes :
 #   snapshot           snapshot froid horaire
 #   list               liste les snapshots locaux du volume Vaultwarden
-#   export-daily       archive full chiffrée du dernier snapshot vers LAN + WebDAV
+#   export-daily       archive full chiffrée du dernier snapshot vers les cibles
+#                      actives déclarées dans /etc/nixlab/backup.conf
 #   drill [snapshot]   vérifie l'intégrité SQLite d'un snapshot (non destructif)
 #   restore <snapshot> restaure le volume depuis un snapshot (destructif, explicite)
-#   restore-archive <lan|webdav|fichier> [clé-privée-SSH|age] [dossier-sortie]
+#   restore-archive <cible|fichier> [clé-privée-SSH|age] [dossier-sortie]
 #                      vérifie/restaure une archive full hors site (drill hors site)
 #   help
 #
@@ -26,15 +28,17 @@
 #     constantes nixlab.* sont injectées en variables d'environnement
 #     (NIXLAB_BACKUP_PACKAGED=1), lib.sh et ce fichier sont sourcés par le wrapper.
 #
-# Configuration hors site dans /etc/nixlab/backup.env (0600 root, jamais Git) :
-#   NIXLAB_LAN_PATH=lan:nixlab/vaultwarden      chemin rclone du stockage LAN
-#   NIXLAB_WEBDAV_PATH=webdav:nixlab/vaultwarden chemin rclone du WebDAV distant
-#   RCLONE_CONFIG=/etc/nixlab/rclone.conf       remotes lan: et webdav: (0600)
-#   # NIXLAB_AGE_RECIPIENT=…                   surcharge optionnelle (clé SSH,
-#                                               age1… ou fichier de destinataires)
-# Destinataire par défaut : /etc/nixlab/age-recipient.pub = clé PUBLIQUE SSH de
-# l'opérateur, copiée par setup.ps1 puis installée par deploy.sh host (jamais
-# dans Git ni en dur dans le dépôt).
+# Configuration hors site (hors dépôt, jamais Git) :
+#   /etc/nixlab/backup.conf (0640 root:wheel) : fichier INI unique. Chaque bloc
+#     [nom] non commenté est à la fois un remote rclone et une cible : clés
+#     rclone (type, host, user, pass obscurci, …) + path = sous-chemin du
+#     remote + day = rétention en archives complètes quotidiennes. Les lignes
+#     et blocs commentés (#) sont ignorés. Le fichier source déployé
+#     (~/.config/nixlab/backup.conf) contient pass en clair ; deploy.sh host
+#     l'obscurcit avec rclone avant installation.
+#   /etc/nixlab/age-recipient.pub (0644 root) : fichier de destinataires age
+#     (clé PUBLIQUE SSH de l'opérateur ou clé age1…), copié par setup.ps1 puis
+#     installé par deploy.sh host (jamais dans Git).
 #
 # Aucun secret n'est journalisé. Aucun rollback automatique : `restore` est une
 # action opérateur explicite ; en cas d'échec, l'état est laissé tel quel et
@@ -54,18 +58,9 @@ if [ "${NIXLAB_BACKUP_PACKAGED:-0}" != "1" ]; then
   unset _backup_scripts_dir
 fi
 
-# Fichier d'environnement hors site (lecture root : CLI via sudo ou unité systemd).
-_BACKUP_ENV_FILE="${NIXLAB_BACKUP_ENV_FILE:-/etc/nixlab/backup.env}"
-if [ -r "$_BACKUP_ENV_FILE" ]; then
-  set -a
-  # shellcheck source=/dev/null
-  . "$_BACKUP_ENV_FILE"
-  set +a
-fi
-
-# Configuration rclone (remotes lan: et webdav:), destinataire public SSH
-# provisionné et état non secret des derniers succès (lu par deploy.sh verify).
-_RCLONE_CONFIG="${RCLONE_CONFIG:-/etc/nixlab/rclone.conf}"
+# Configuration unique (cibles + rclone), destinataire age provisionné et état
+# non secret des derniers succès (lu par deploy.sh verify).
+_BACKUP_CONF_FILE="${NIXLAB_BACKUP_CONF_FILE:-/etc/nixlab/backup.conf}"
 _BACKUP_RECIPIENT_FILE="${NIXLAB_AGE_RECIPIENT_FILE:-/etc/nixlab/age-recipient.pub}"
 _BACKUP_STATE_FILE="${NIXLAB_BACKUP_STATE_FILE:-/var/lib/nixlab/backup-state.env}"
 
@@ -79,28 +74,29 @@ Usage : nixlab-vault-backup <sous-commande>
 
   snapshot             snapshot froid horaire du volume Vaultwarden (Btrfs COW)
   list                 liste les snapshots locaux du volume
-  export-daily         archive full chiffrée du dernier snapshot vers le stockage
-                       LAN (rétention 7) et le WebDAV distant (rétention 2) ;
-                       refuse un snapshot plus vieux que MAX_SNAPSHOT_AGE
+  export-daily         archive full chiffrée du dernier snapshot vers les cibles
+                       actives déclarées dans /etc/nixlab/backup.conf (blocs
+                       [nom] non commentés : config rclone + path + day, au
+                       moins un) ; refuse un snapshot plus vieux que MAX_SNAPSHOT_AGE
   drill [snapshot]     vérifie l'intégrité SQLite d'un snapshot sans toucher à la prod
   restore <snapshot>   restaure le volume Vaultwarden depuis un snapshot (destructif)
-  restore-archive <lan|webdav|fichier> [clé-privée-SSH|age] [dossier-sortie]
+  restore-archive <cible|fichier> [clé-privée-SSH|age] [dossier-sortie]
                        télécharge/vérifie (SHA-256), déchiffre age, décompresse zstd,
                        extrait et contrôle l'intégrité SQLite (drill hors site) ;
+                       <cible> est un nom déclaré dans backup.conf ;
                        avec dossier-sortie, y dépose volume.tar (0600) pour import
   help                 affiche cette aide
 
 Variables requises (dérivées de nixlab.* via lab.env ou injectées par le paquet
 Nix) : POOL, VOLUME_NAME, VAULT_INSTANCE, VAULT_IP, VAULTWARDEN_PORT,
-SNAPSHOT_PREFIX, FULL_PREFIX, LOCAL_KEEP, LAN_KEEP, WEBDAV_KEEP,
-MAX_SNAPSHOT_AGE, MAX_ARCHIVE_AGE.
-Hors site : /etc/nixlab/backup.env (NIXLAB_LAN_PATH, NIXLAB_WEBDAV_PATH,
-RCLONE_CONFIG, surcharge optionnelle NIXLAB_AGE_RECIPIENT) et
-/etc/nixlab/rclone.conf.
-Destinataire de chiffrement par défaut : /etc/nixlab/age-recipient.pub (clé
-PUBLIQUE SSH de l'opérateur, copiée par setup.ps1 puis provisionnée par
-deploy.sh host — jamais dans Git). Surcharge possible via NIXLAB_AGE_RECIPIENT
-(clé publique SSH « ssh-ed25519 AAAA… », clé age1… ou fichier de destinataires).
+SNAPSHOT_PREFIX, FULL_PREFIX, LOCAL_KEEP, MAX_SNAPSHOT_AGE, MAX_ARCHIVE_AGE.
+Hors site : /etc/nixlab/backup.conf (blocs INI [nom] non commentés : réglages
+rclone + path = sous-chemin du remote + day = rétention en archives
+quotidiennes ; lignes commentées ignorées ; au moins un bloc actif ; ajout/
+suppression/modification libres hors dépôt).
+Destinataire de chiffrement : /etc/nixlab/age-recipient.pub (fichier de
+destinataires age : clé PUBLIQUE SSH de l'opérateur ou clé age1…, copié par
+setup.ps1 puis provisionné par deploy.sh host — jamais dans Git).
 La clé PRIVÉE correspondante n'est jamais stockée sur l'hôte : la fournir via
 le 2e argument de restore-archive ou la variable NIXLAB_AGE_IDENTITY_FILE.
 USAGE
@@ -121,6 +117,82 @@ require_positive_int() { # require_positive_int <NOM> <valeur>
     ''|*[!0-9]*) die "$name doit être un entier positif (reçu : « $value »)" ;;
   esac
   [ "$value" -ge 1 ] || die "$name doit être supérieur ou égal à 1 (reçu : $value)"
+}
+
+# Enregistre une cible (bloc [nom] actif) : nom, chemin rclone remote:path,
+# rétention (day). Valide nom/unicité/path/day puis complète les tableaux.
+_register_backup_target() { # <nom> <path> <day>
+  local name="$1" path="$2" day="$3" existing
+  [[ "$name" =~ ^[a-z0-9][a-z0-9_-]*$ ]] \
+    || die "nom de cible invalide dans $_BACKUP_CONF_FILE (minuscules, chiffres, - ou _) : « $name »"
+  [ -n "$path" ] || die "clé path absente ou vide dans le bloc [$name] de $_BACKUP_CONF_FILE"
+  require_positive_int "day du bloc [$name]" "${day:-}"
+  existing=""
+  for existing in "${_BACKUP_TARGET_NAMES[@]}"; do
+    [ "$existing" != "$name" ] || die "nom de cible en double dans $_BACKUP_CONF_FILE : « $name »"
+    [ "${existing//-/_}" != "${name//-/_}" ] \
+      || die "cibles incompatibles dans $_BACKUP_CONF_FILE (même clé d'état après conversion - → _) : « $existing » et « $name »"
+  done
+  _BACKUP_TARGET_NAMES+=("$name")
+  _BACKUP_TARGET_PATHS+=("$name:$path")
+  _BACKUP_TARGET_KEEPS+=("$day")
+}
+
+# Charge /etc/nixlab/backup.conf : chaque bloc [nom] non commenté est une cible
+# (remote rclone + path = sous-chemin + day = rétention en archives quotidiennes).
+# Les lignes commentées (#) sont ignorées. Remplit _BACKUP_TARGET_NAMES/_PATHS/_KEEPS.
+load_backup_targets() {
+  local file="$_BACKUP_CONF_FILE"
+  local line current="" path="" day="" key value next_name
+  [ -r "$file" ] \
+    || die "fichier de sauvegarde illisible ou absent : $file (cf. secrets/backup.conf.example)"
+  _BACKUP_TARGET_NAMES=()
+  _BACKUP_TARGET_PATHS=()
+  _BACKUP_TARGET_KEEPS=()
+
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
+    case "$line" in ''|'#'*) continue ;; esac
+    if [[ "$line" =~ ^\[([^]]+)\]$ ]]; then
+      next_name="${BASH_REMATCH[1]}"
+      if [ -n "$current" ]; then
+        _register_backup_target "$current" "$path" "$day"
+      fi
+      current="$next_name"
+      path=""
+      day=""
+      continue
+    fi
+    [ -n "$current" ] || die "clé/valeur hors bloc [nom] dans $file : $line"
+    [[ "$line" =~ ^([A-Za-z0-9_.-]+)[[:space:]]*=[[:space:]]*(.*)$ ]] \
+      || die "ligne invalide dans le bloc [$current] de $file : $line"
+    key="${BASH_REMATCH[1]}"
+    value="${BASH_REMATCH[2]}"
+    case "$key" in
+      path) path="$value" ;;
+      day) day="$value" ;;
+    esac
+  done < "$file"
+
+  if [ -n "$current" ]; then
+    _register_backup_target "$current" "$path" "$day"
+  fi
+  [ "${#_BACKUP_TARGET_NAMES[@]}" -gt 0 ] \
+    || die "aucune cible active déclarée dans $file (au moins un bloc [nom] non commenté avec path et day)"
+}
+
+# Exécute rclone avec la configuration extraite du fichier fusionné : les blocs
+# [nom] deviennent des remotes rclone, les clés propres à NixLab (path, day)
+# sont retirées (pass est déjà obscurci dans /etc/nixlab/backup.conf).
+rclone_backup() {
+  rclone --config <(awk '
+    /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+    /^[[:space:]]*\[/ { print; next }
+    /^[[:space:]]*(path|day)[[:space:]]*=/ { next }
+    { print }
+  ' "$_BACKUP_CONF_FILE") "$@"
 }
 
 # Convertit un nom de snapshot horodaté « ${SNAPSHOT_PREFIX}-AAAAMMJJTHHMMSSZ »
@@ -187,36 +259,6 @@ wait_vaultwarden_active() { # wait_vaultwarden_active <timeout_s>
     waited=$((waited + 1))
   done
   die "vaultwarden inactif après ${timeout}s dans $VAULT_INSTANCE — vérifier « incus exec $VAULT_INSTANCE -- journalctl -u vaultwarden »"
-}
-
-# Détermine le destinataire age (fail-closed : le chiffrement est obligatoire).
-# Priorité : surcharge NIXLAB_AGE_RECIPIENT (clé publique SSH ssh-ed25519/ssh-rsa,
-# clé age1… ou fichier de destinataires) sinon le fichier provisionné
-# /etc/nixlab/age-recipient.pub (clé publique SSH de l'opérateur, jamais dans Git).
-# Définit _BACKUP_AGE_FLAG (--recipient|--recipients-file) et _BACKUP_AGE_RECIPIENT.
-resolve_age_recipient() {
-  local value="${NIXLAB_AGE_RECIPIENT:-}"
-  local flag="--recipient"
-  if [ -z "$value" ]; then
-    [ -s "$_BACKUP_RECIPIENT_FILE" ] && [ -r "$_BACKUP_RECIPIENT_FILE" ] \
-      || die "destinataire age absent : provisionner $_BACKUP_RECIPIENT_FILE (clé publique SSH de l'opérateur) ou définir NIXLAB_AGE_RECIPIENT dans $_BACKUP_ENV_FILE"
-    value="$_BACKUP_RECIPIENT_FILE"
-  fi
-  case "$value" in
-    age1[0-9a-z]*) ;;
-    ssh-ed25519\ *|ssh-rsa\ *)
-      # Commentaire éventuel de clé autorisée retiré (age attend type + clé).
-      value="$(printf '%s\n' "$value" | awk '{print $1 " " $2}')"
-      ;;
-    *)
-      if [ ! -f "$value" ] || [ ! -r "$value" ] || [ ! -s "$value" ]; then
-        die "NIXLAB_AGE_RECIPIENT invalide : clé publique age1…, clé publique SSH (ssh-ed25519/ssh-rsa) ou fichier de destinataires lisible non vide attendu"
-      fi
-      flag="--recipients-file"
-      ;;
-  esac
-  _BACKUP_AGE_FLAG="$flag"
-  _BACKUP_AGE_RECIPIENT="$value"
 }
 
 # Redémarrage systématique du service après la fenêtre froide (trap EXIT ou
@@ -362,7 +404,7 @@ cmd_list() {
 # plus ancienne), en ne retenant que « ${FULL_PREFIX}-<date>.tar.zst.age ».
 list_remote_archives() { # list_remote_archives <dest>
   local dest="$1" listing
-  listing="$(rclone --config "$_RCLONE_CONFIG" lsf --files-only "${dest%/}/")" || return 1
+  listing="$(rclone_backup lsf --files-only "${dest%/}/")" || return 1
   if [ -n "$listing" ]; then
     printf '%s\n' "$listing" \
       | awk -v p="${FULL_PREFIX}-" -v s=".tar.zst.age" \
@@ -395,12 +437,12 @@ prune_remote_archives() { # prune_remote_archives <label> <dest> <keep>
   local i name
   for (( i=keep; i<count; i++ )); do
     name="${archives[$i]}"
-    if rclone --config "$_RCLONE_CONFIG" deletefile -- "${dest%/}/${name}" >/dev/null 2>&1; then
+    if rclone_backup deletefile -- "${dest%/}/${name}" >/dev/null 2>&1; then
       log "[$label] archive supprimée : $name"
     else
       log_warn "[$label] échec de suppression de l'archive : $name"
     fi
-    rclone --config "$_RCLONE_CONFIG" deletefile -- "${dest%/}/${name}.sha256" >/dev/null 2>&1 || true
+    rclone_backup deletefile -- "${dest%/}/${name}.sha256" >/dev/null 2>&1 || true
   done
 }
 
@@ -415,22 +457,22 @@ upload_archive_to_target() { # upload_archive_to_target <label> <dest> <keep> <t
   local part="${base}/${archive}.part"
 
   # Préflight : mkdir distant vérifie connectivité + authentification avant envoi.
-  if ! rclone --config "$_RCLONE_CONFIG" mkdir "$base"; then
+  if ! rclone_backup mkdir "$base"; then
     log_warn "[$label] préflight rclone impossible (mkdir $base)"
     return 1
   fi
 
   log "[$label] envoi de $archive vers $base (rclone)…"
-  if ! rclone --config "$_RCLONE_CONFIG" copyto --retries 3 --low-level-retries 5 \
+  if ! rclone_backup copyto --retries 3 --low-level-retries 5 \
       "$tmpdir/$archive" "$part"; then
     log_warn "[$label] échec de l'envoi de $archive"
     return 1
   fi
-  if ! rclone --config "$_RCLONE_CONFIG" moveto "$part" "$final"; then
+  if ! rclone_backup moveto "$part" "$final"; then
     log_warn "[$label] échec du renommage final de $archive"
     return 1
   fi
-  if ! rclone --config "$_RCLONE_CONFIG" copyto --retries 3 --low-level-retries 5 \
+  if ! rclone_backup copyto --retries 3 --low-level-retries 5 \
       "$tmpdir/$archive.sha256" "${final}.sha256"; then
     log_warn "[$label] échec de l'envoi de la somme SHA-256 de $archive"
     return 1
@@ -440,7 +482,7 @@ upload_archive_to_target() { # upload_archive_to_target <label> <dest> <keep> <t
   prune_remote_archives "$label" "$dest" "$keep" || return 1
 
   local state_key
-  state_key="$(printf '%s' "$label" | tr '[:lower:]' '[:upper:]')"
+  state_key="$(printf '%s' "$label" | tr '[:lower:]-' '[:upper:]_')"
   backup_state_set "LAST_EXPORT_${state_key}_NAME" "$archive"
   backup_state_set "LAST_EXPORT_${state_key}_EPOCH" "$(date -u +%s)"
 }
@@ -450,15 +492,11 @@ cmd_export_daily() {
   require_var VOLUME_NAME
   require_var SNAPSHOT_PREFIX
   require_var FULL_PREFIX
-  require_var LAN_KEEP
-  require_var WEBDAV_KEEP
-  require_var NIXLAB_LAN_PATH
-  require_var NIXLAB_WEBDAV_PATH
   require_var MAX_SNAPSHOT_AGE
-  require_positive_int LAN_KEEP "$LAN_KEEP"
-  require_positive_int WEBDAV_KEEP "$WEBDAV_KEEP"
   require_positive_int MAX_SNAPSHOT_AGE "$MAX_SNAPSHOT_AGE"
-  resolve_age_recipient
+  load_backup_targets
+  [ -s "$_BACKUP_RECIPIENT_FILE" ] && [ -r "$_BACKUP_RECIPIENT_FILE" ] \
+    || die "destinataire age absent : provisionner $_BACKUP_RECIPIENT_FILE (clé publique SSH de l'opérateur ou clé age1…)"
   require_cmd incus
   require_cmd jq
   require_cmd rclone
@@ -466,12 +504,10 @@ cmd_export_daily() {
   require_cmd zstd
   require_cmd sha256sum
   require_cmd mktemp
+  require_cmd grep
   require_cmd awk
   require_cmd date
   require_cmd sort
-
-  [ -r "$_RCLONE_CONFIG" ] \
-    || die "configuration rclone illisible : $_RCLONE_CONFIG (cf. secrets/rclone.conf.example)"
 
   local snap
   snap="$(latest_prefixed_snapshot)"
@@ -503,22 +539,28 @@ cmd_export_daily() {
   rm -f -- "$tmpdir/volume.tar"
 
   log "chiffrement age (clé publique SSH/age)…"
-  age --encrypt "$_BACKUP_AGE_FLAG" "$_BACKUP_AGE_RECIPIENT" \
+  age --encrypt --recipients-file "$_BACKUP_RECIPIENT_FILE" \
     --output "$tmpdir/$archive" "$tmpdir/volume.tar.zst"
   rm -f -- "$tmpdir/volume.tar.zst"
 
   ( cd "$tmpdir" && sha256sum -- "$archive" > "${archive}.sha256" )
 
-  # Les deux cibles sont tentées indépendamment : l'échec de l'une ne doit pas
-  # empêcher l'envoi vers l'autre. Aucune archive n'est purgée avant upload OK.
-  local rc=0
-  upload_archive_to_target "lan" "$NIXLAB_LAN_PATH" "$LAN_KEEP" "$tmpdir" "$archive" || rc=1
-  upload_archive_to_target "webdav" "$NIXLAB_WEBDAV_PATH" "$WEBDAV_KEEP" "$tmpdir" "$archive" || rc=1
+  # Chaque cible déclarée est tentée indépendamment : l'échec de l'une ne doit
+  # pas empêcher l'envoi vers les autres. Aucune archive n'est purgée avant
+  # upload OK.
+  local rc=0 enabled="" idx name path keep
+  for (( idx=0; idx<${#_BACKUP_TARGET_NAMES[@]}; idx++ )); do
+    name="${_BACKUP_TARGET_NAMES[$idx]}"
+    path="${_BACKUP_TARGET_PATHS[$idx]}"
+    keep="${_BACKUP_TARGET_KEEPS[$idx]}"
+    enabled="${enabled:+$enabled, }$name"
+    upload_archive_to_target "$name" "$path" "$keep" "$tmpdir" "$archive" || rc=1
+  done
 
   [ "$rc" -eq 0 ] \
-    || die "au moins un dépôt hors site a échoué (snapshots locaux intacts ; relancer « nixlab-vault-backup export-daily »)"
+    || die "au moins un dépôt hors site configuré a échoué (snapshots locaux intacts ; relancer « nixlab-vault-backup export-daily »)"
 
-  log "export quotidien terminé : $archive (LAN ≤ $LAN_KEEP, WebDAV ≤ $WEBDAV_KEEP)"
+  log "export quotidien terminé : $archive (cibles : $enabled)"
 }
 
 # ----------------------------------------------------------------------------
@@ -637,7 +679,7 @@ cmd_restore_archive() { # cmd_restore_archive <lan|webdav|fichier> [identité_ag
   local identity="${2:-${NIXLAB_AGE_IDENTITY_FILE:-}}"
   local outdir="${3:-}"
   [ -n "$source" ] \
-    || die "usage : nixlab-vault-backup restore-archive <lan|webdav|fichier> [<clé-privée-age>] [<dossier-sortie>]"
+    || die "usage : nixlab-vault-backup restore-archive <cible|fichier> [<clé-privée-SSH|age>] [<dossier-sortie>]"
   [ -n "$identity" ] \
     || die "identité requise : 2e argument ou NIXLAB_AGE_IDENTITY_FILE (clé privée SSH de l'opérateur ou clé age escrowée, jamais sur l'hôte en permanence)"
   [ -r "$identity" ] || die "fichier de clé privée (SSH ou age) illisible : $identity"
@@ -657,42 +699,42 @@ cmd_restore_archive() { # cmd_restore_archive <lan|webdav|fichier> [identité_ag
   trap "rm -rf -- '$tmpdir'" EXIT
 
   local archive_path checksum_dir checksum_file
-  case "$source" in
-    lan|webdav)
-      require_cmd rclone
-      local dest_var remote_path base name listing
-      if [ "$source" = "lan" ]; then
-        dest_var="NIXLAB_LAN_PATH"
-      else
-        dest_var="NIXLAB_WEBDAV_PATH"
+  if [ -f "$source" ]; then
+    [ -r "$source" ] || die "archive illisible : $source"
+    archive_path="$source"
+    checksum_dir="$(dirname "$source")"
+    checksum_file="$(basename "$source").sha256"
+    [ -r "$checksum_dir/$checksum_file" ] || die "somme SHA-256 absente : $checksum_dir/$checksum_file"
+  else
+    load_backup_targets
+    local idx found=0 remote_path base name listing
+    for (( idx=0; idx<${#_BACKUP_TARGET_NAMES[@]}; idx++ )); do
+      if [ "${_BACKUP_TARGET_NAMES[$idx]}" = "$source" ]; then
+        remote_path="${_BACKUP_TARGET_PATHS[$idx]}"
+        found=1
+        break
       fi
-      require_var "$dest_var"
-      remote_path="${!dest_var}"
-      base="${remote_path%/}"
-      [ -r "$_RCLONE_CONFIG" ] \
-        || die "configuration rclone illisible : $_RCLONE_CONFIG (cf. secrets/rclone.conf.example)"
-      log "récupération de la dernière archive $source depuis $base…"
-      listing="$(list_remote_archives "$base")" || die "impossible de lister les archives sur $base"
-      name="$(printf '%s\n' "$listing" | head -n 1)"
-      [ -n "$name" ] || die "aucune archive ${FULL_PREFIX}-*.tar.zst.age sur $base"
-      if ! rclone --config "$_RCLONE_CONFIG" copyto "$base/$name" "$tmpdir/$name"; then
-        die "téléchargement impossible : $base/$name"
-      fi
-      if ! rclone --config "$_RCLONE_CONFIG" copyto "$base/$name.sha256" "$tmpdir/$name.sha256"; then
-        die "téléchargement impossible de la somme SHA-256 : $base/$name.sha256"
-      fi
-      archive_path="$tmpdir/$name"
-      checksum_dir="$tmpdir"
-      checksum_file="$name.sha256"
-      ;;
-    *)
-      [ -f "$source" ] && [ -r "$source" ] || die "archive introuvable ou illisible : $source"
-      archive_path="$source"
-      checksum_dir="$(dirname "$source")"
-      checksum_file="$(basename "$source").sha256"
-      [ -r "$checksum_dir/$checksum_file" ] || die "somme SHA-256 absente : $checksum_dir/$checksum_file"
-      ;;
-  esac
+    done
+    [ "$found" -eq 1 ] \
+      || die "cible inconnue : $source (cibles déclarées dans $_BACKUP_CONF_FILE : ${_BACKUP_TARGET_NAMES[*]})"
+    base="${remote_path%/}"
+    require_cmd rclone
+    require_cmd grep
+    require_cmd awk
+    log "récupération de la dernière archive $source depuis $base…"
+    listing="$(list_remote_archives "$base")" || die "impossible de lister les archives sur $base"
+    name="$(printf '%s\n' "$listing" | head -n 1)"
+    [ -n "$name" ] || die "aucune archive ${FULL_PREFIX}-*.tar.zst.age sur $base"
+    if ! rclone_backup copyto "$base/$name" "$tmpdir/$name"; then
+      die "téléchargement impossible : $base/$name"
+    fi
+    if ! rclone_backup copyto "$base/$name.sha256" "$tmpdir/$name.sha256"; then
+      die "téléchargement impossible de la somme SHA-256 : $base/$name.sha256"
+    fi
+    archive_path="$tmpdir/$name"
+    checksum_dir="$tmpdir"
+    checksum_file="$name.sha256"
+  fi
 
   log "vérification de la somme SHA-256…"
   if ! ( cd "$checksum_dir" && sha256sum -c "$checksum_file" ); then

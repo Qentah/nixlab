@@ -9,8 +9,7 @@ $ProgressPreference = 'SilentlyContinue'
 $repoDir = Split-Path -Parent $PSScriptRoot
 $connectionsPath = Join-Path $repoDir '.ssh\connections.conf'
 $caddyEnvPath = Join-Path $repoDir 'secrets\caddy.env'
-$backupEnvPath = Join-Path $repoDir 'secrets\backup.env'
-$rcloneConfPath = Join-Path $repoDir 'secrets\rclone.conf'
+$backupConfPath = Join-Path $repoDir 'secrets\backup.conf'
 $bootstrapPath = Join-Path $PSScriptRoot 'bootstrap-windows.ps1'
 
 function Read-ConnectionConfig([string]$Path) {
@@ -66,27 +65,60 @@ try {
         throw "Le fichier $caddyEnvPath ne contient pas de token Infomaniak valide. Aucun secret n’a été affiché."
     }
 
-    # Sauvegardes hors site : optionnelles, mais fournies ensemble et valides.
+    # Sauvegarde hors site : fichier unique optionnel (blocs INI [nom] : remote
+    # rclone + path = sous-chemin + day = rétention). pass reste en clair ici et
+    # sera obscurci par rclone lors de deploy.sh host.
     $backupFiles = @()
-    $hasBackupEnv = Test-Path -LiteralPath $backupEnvPath -PathType Leaf
-    $hasRcloneConf = Test-Path -LiteralPath $rcloneConfPath -PathType Leaf
-    if ($hasBackupEnv -xor $hasRcloneConf) {
-        throw "secrets\backup.env et secrets\rclone.conf doivent être fournis ensemble (ou aucun des deux)."
-    }
-    if ($hasBackupEnv) {
-        if ((Get-Item -LiteralPath $backupEnvPath).Length -eq 0 -or (Get-Item -LiteralPath $rcloneConfPath).Length -eq 0) {
-            throw "secrets\backup.env et secrets\rclone.conf ne doivent pas être vides. Aucun secret n’a été affiché."
+    if (Test-Path -LiteralPath $backupConfPath -PathType Leaf) {
+        if ((Get-Item -LiteralPath $backupConfPath).Length -eq 0) {
+            throw "secrets\backup.conf est vide. Aucun secret n’a été affiché."
         }
-        $backupEnvRaw = Get-Content -LiteralPath $backupEnvPath -Raw
-        if ($backupEnvRaw -notmatch '(?m)^NIXLAB_LAN_PATH=\S+' -or $backupEnvRaw -notmatch '(?m)^NIXLAB_WEBDAV_PATH=\S+' -or ($backupEnvRaw -match '(?m)^NIXLAB_AGE_RECIPIENT=' -and $backupEnvRaw -notmatch '(?m)^NIXLAB_AGE_RECIPIENT=(''[^'']+''|"[^"]+"|age1[0-9a-z]+|[^''"\s#][^\s#]*)') -or $backupEnvRaw -match '(?m)^(?!\s*#).*remplacer-par') {
-            throw "secrets\backup.env incomplet ou invalide (NIXLAB_LAN_PATH, NIXLAB_WEBDAV_PATH ; NIXLAB_AGE_RECIPIENT optionnel non vide = clé SSH/age1…/fichier). Aucun secret n’a été affiché."
+        $backupConfRaw = Get-Content -LiteralPath $backupConfPath -Raw
+        if ($backupConfRaw -match '(?m)^(?!\s*#).*remplacer-par') {
+            throw "secrets\backup.conf contient encore une valeur d'exemple (remplacer-par…) hors commentaire. Aucun secret n’a été affiché."
         }
-        $rcloneConfRaw = Get-Content -LiteralPath $rcloneConfPath -Raw
-        if ($rcloneConfRaw -notmatch '(?m)^\[lan\]' -or $rcloneConfRaw -notmatch '(?m)^\[webdav\]' -or $rcloneConfRaw -match '(?m)^(?!\s*#).*remplacer-par') {
-            throw "secrets\rclone.conf incomplet (remotes [lan] et [webdav] attendus). Aucun secret n’a été affiché."
+        $blocks = [ordered]@{}
+        $current = $null
+        foreach ($rawLine in Get-Content -LiteralPath $backupConfPath) {
+            $line = $rawLine.Trim()
+            if (-not $line -or $line.StartsWith('#')) { continue }
+            if ($line -match '^\[([^\]]+)\]$') {
+                $name = $Matches[1]
+                if ($name -notmatch '^[a-z0-9][a-z0-9_-]*$') {
+                    throw "secrets\backup.conf : nom de bloc invalide « $name » (minuscules, chiffres, - ou _)."
+                }
+                $stateName = $name.Replace('-', '_')
+                if ($blocks.Contains($stateName)) {
+                    throw "secrets\backup.conf : bloc en double ou collision de clé d'état : « $name »."
+                }
+                $current = @{ Name = $name; Path = $null; Day = $null; Type = $null }
+                $blocks[$stateName] = $current
+                continue
+            }
+            if ($null -eq $current) {
+                throw "secrets\backup.conf : clé hors bloc [nom] : $line"
+            }
+            if ($line -notmatch '^([A-Za-z0-9_.-]+)\s*=\s*(.*)$') {
+                throw "secrets\backup.conf : ligne invalide dans le bloc [$($current.Name)] : $line"
+            }
+            $key = $Matches[1]; $value = $Matches[2].Trim()
+            switch ($key) {
+                'path' { $current.Path = $value }
+                'day' { $current.Day = $value }
+                'type' { $current.Type = $value }
+            }
         }
-        $backupFiles += @{ Local = $backupEnvPath; StageFile = 'backup.env' }
-        $backupFiles += @{ Local = $rcloneConfPath; StageFile = 'rclone.conf' }
+        if ($blocks.Count -eq 0) {
+            throw "secrets\backup.conf ne déclare aucune cible active (au moins un bloc [nom] non commenté avec path et day)."
+        }
+        foreach ($block in $blocks.Values) {
+            if (-not $block.Path) { throw "secrets\backup.conf : bloc [$($block.Name)] sans clé path." }
+            if ($block.Day -notmatch '^[0-9]+$' -or [int]$block.Day -lt 1) {
+                throw "secrets\backup.conf : bloc [$($block.Name)] : day doit être un entier ≥ 1 (reçu : $($block.Day))."
+            }
+            if (-not $block.Type) { throw "secrets\backup.conf : bloc [$($block.Name)] sans clé type." }
+        }
+        $backupFiles += @{ Local = $backupConfPath; StageFile = 'backup.conf' }
     }
 
     $cfg = Read-ConnectionConfig $connectionsPath
@@ -110,7 +142,7 @@ try {
     $plan = @'
 Cette opération va :
   1. configurer et vérifier l'accès SSH Windows ;
-  2. transférer la clé publique opérateur, le secret Caddy et, s'ils existent, backup.env/rclone.conf vers des emplacements privés hors du clone ;
+  2. transférer la clé publique opérateur, le secret Caddy et, s'il existe, backup.conf vers des emplacements privés hors du clone ;
   3. vérifier et mettre à jour le clone distant sans écraser ses changements ;
   4. exécuter bootstrap-host.sh puis deploy.sh all.
 Le dépôt local doit être propre, publié et synchronisé. Aucun secret ne sera affiché.
@@ -155,8 +187,7 @@ Le dépôt local doit être propre, publié et synchronisé. Aucun secret ne ser
     $stageConfig = "$stageDir/connections.conf"
     $stagePublicKey = "$stageDir/operator.pub"
     $stageCaddy = "$stageDir/caddy.env"
-    $stageBackupEnv = "$stageDir/backup.env"
-    $stageRcloneConf = "$stageDir/rclone.conf"
+    $stageBackupConf = "$stageDir/backup.conf"
     $sshBase = @('-i', $identity, '-p', $sshPort, '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10')
     $scpBase = @('-i', $identity, '-P', $sshPort, '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10')
 
@@ -177,7 +208,7 @@ Le dépôt local doit être propre, publié et synchronisé. Aucun secret ne ser
     Invoke-Native -Executable $ssh -Arguments (@($sshBase) + @($target, $remoteCommand)) -Failure 'Échec de la vérification et mise à jour du clone distant'
 
     $createStage = "set -eu; umask 077; mkdir -p ~/$stageDir; chmod 700 ~/$stageDir"
-    $stageBackupExtra = if ($backupFiles.Count -gt 0) { " ~/$stageBackupEnv ~/$stageRcloneConf" } else { '' }
+    $stageBackupExtra = if ($backupFiles.Count -gt 0) { " ~/$stageBackupConf" } else { '' }
     $cleanupRemote = "rm -f ~/$stageConfig ~/$stagePublicKey ~/$stageCaddy$stageBackupExtra; rmdir ~/$stageDir 2>/dev/null || true"
     Invoke-Native -Executable $ssh -Arguments (@($sshBase) + @($target, $createStage)) -Failure 'Échec de la création du répertoire temporaire distant'
     try {
@@ -191,7 +222,7 @@ Le dépôt local doit être propre, publié et synchronisé. Aucun secret ne ser
 
         $backupInstall = ''
         if ($backupFiles.Count -gt 0) {
-            $backupInstall = "; install -m 600 ~/$stageBackupEnv ~/.config/nixlab/backup.env && sed -i 's/\r`$//' ~/.config/nixlab/backup.env && install -m 600 ~/$stageRcloneConf ~/.config/nixlab/rclone.conf && sed -i 's/\r`$//' ~/.config/nixlab/rclone.conf"
+            $backupInstall = "; install -m 600 ~/$stageBackupConf ~/.config/nixlab/backup.conf && sed -i 's/\r`$//' ~/.config/nixlab/backup.conf"
         }
         $prepareRemote = "set -eu; umask 077; mkdir -p $remoteRepoQ/.ssh `$(dirname $operatorKeyQ) ~/.config/nixlab; chmod 700 $remoteRepoQ/.ssh ~/.config/nixlab; install -m 600 ~/$stageConfig $remoteRepoQ/.ssh/connections.conf; install -m 644 ~/$stagePublicKey $operatorKeyQ; install -m 644 ~/$stagePublicKey ~/.config/nixlab/backup-recipient.pub; install -m 600 ~/$stageCaddy ~/.config/nixlab/caddy.env$backupInstall; rm -f ~/$stageConfig ~/$stagePublicKey ~/$stageCaddy$stageBackupExtra; rmdir ~/$stageDir"
         Invoke-Native -Executable $ssh -Arguments (@($sshBase) + @($target, $prepareRemote)) -Failure 'Échec de la préparation des fichiers distants'
