@@ -50,9 +50,15 @@ incus_instance_ip() { # incus_instance_ip <nom>
 }
 
 # Exige une adresse IPv4 globale pour une instance, avec un diagnostic commun.
+# Réessaie quelques secondes : après un redémarrage, le DHCP peut prendre un
+# court instant pour attribuer l'adresse, alors que « incus exec » répond déjà.
 require_instance_ip() { # require_instance_ip <nom>
-  local name="$1" ip
-  ip="$(incus_instance_ip "$name")"
-  [ -n "$ip" ] || die "pas d'adresse IPv4 globale pour $name — instance démarrée ?"
-  printf '%s\n' "$ip"
+  local name="$1" ip waited=0
+  while [ "$waited" -lt 30 ]; do
+    ip="$(incus_instance_ip "$name")"
+    [ -n "$ip" ] && { printf '%s\n' "$ip"; return 0; }
+    sleep 2
+    waited=$((waited + 2))
+  done
+  die "pas d'adresse IPv4 globale pour $name après ${waited}s — instance démarrée et réseau DHCP actif ?"
 }
