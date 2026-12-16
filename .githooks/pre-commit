@@ -7,7 +7,9 @@
 #   - .ssh/connections.conf présent (scripts/check-connections.sh) ;
 #   - aucun secret ni paramètre local indexé ;
 #   - LF partout : aucun fichier texte indexé ne contient de CR ;
-#   - syntaxe des scripts .sh indexés (bash -n), et des .nix si Nix est présent.
+#   - absence d'erreurs de whitespace via git diff --check ;
+#   - structure du gabarit secrets/backup.conf.example ;
+#   - syntaxe des scripts .sh/.ps1 indexés, et des .nix si Nix est présent.
 set -euo pipefail
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
@@ -20,11 +22,17 @@ forbidden="$(
   git diff --cached --name-only --diff-filter=ACMR -- \
     '.ssh/*' 'secrets/*.env' 'secrets/*.token' 'secrets/*.conf' \
     'secrets/*.age' 'secrets/*.age.*' \
-  | grep -Ev '^(\.ssh/connections\.conf\.example|secrets/caddy\.env\.example)$' || true
+  | grep -Ev '^(\.ssh/connections\.conf\.example|secrets/caddy\.env\.example|secrets/backup\.conf\.example)$' || true
 )"
 if [ -n "$forbidden" ]; then
   printf 'pre-commit: ERREUR — fichiers locaux/secrets indexés :\n%s\n' "$forbidden" >&2
   printf '  retire-les de l index : git reset HEAD <fichier>\n' >&2
+  exit 1
+fi
+
+# --- Whitespace Git sur l'index (trailing whitespace, conflit, fin de ligne) ---
+if ! git diff --cached --check; then
+  printf 'pre-commit: ERREUR — whitespace invalide dans les fichiers indexés.\n' >&2
   exit 1
 fi
 
@@ -54,6 +62,53 @@ if [ -n "$cr_files" ]; then
   exit 1
 fi
 
+# --- Structure du gabarit INI des sauvegardes (secrets/backup.conf.example) ---
+if git diff --cached --name-only --diff-filter=ACM | grep -Fxq 'secrets/backup.conf.example'; then
+  git show ':secrets/backup.conf.example' > "$tmp_file"
+  if ! awk '
+    /^[[:space:]]*#/ { next }
+    /^[[:space:]]*$/ { next }
+    /^[[:space:]]*\[[^]]+\][[:space:]]*$/ {
+      name=$0
+      sub(/^[[:space:]]*\[/, "", name)
+      sub(/\][[:space:]]*$/, "", name)
+      if (name !~ /^[a-z0-9][a-z0-9_-]*$/) exit 20
+      state=name; gsub(/-/, "_", state)
+      if (seen[state]++) exit 21
+      active++
+      current=name
+      path[current]=type[current]=day[current]=0
+      next
+    }
+    {
+      line=$0
+      sub(/^[[:space:]]*/, "", line)
+      sub(/[[:space:]]*$/, "", line)
+      if (line == "") next
+      if (current == "") exit 22
+      if (line !~ /^[A-Za-z0-9_.-]+[[:space:]]*=/) exit 23
+      split(line, kv, "=")
+      key=kv[1]; sub(/[[:space:]]*$/, "", key)
+      if (key == "path") path[current]=1
+      else if (key == "type") type[current]=1
+      else if (key == "day") {
+        value=line; sub(/^[^=]*=[[:space:]]*/, "", value)
+        if (value !~ /^[0-9]+$/ || value+0 < 1) exit 24
+        day[current]=1
+      }
+    }
+    END {
+      if (active < 1) exit 25
+      for (name in path) {
+        if (!path[name] || !type[name] || !day[name]) exit 26
+      }
+    }
+  ' "$tmp_file"; then
+    printf 'pre-commit: ERREUR — secrets/backup.conf.example : structure INI invalide (bloc, path, type ou day).\n' >&2
+    exit 1
+  fi
+fi
+
 # --- Syntaxe des scripts Bash indexés (si bash est disponible) ---
 if command -v bash >/dev/null 2>&1 && bash -c ':' >/dev/null 2>&1; then
   while IFS= read -r path; do
@@ -64,6 +119,24 @@ if command -v bash >/dev/null 2>&1 && bash -c ':' >/dev/null 2>&1; then
       exit 1
     fi
   done < <(git diff --cached --name-only --diff-filter=ACM -- '*.sh' 'scripts/*.env' '.githooks/*')
+fi
+
+# --- Syntaxe PowerShell des scripts indexés (si pwsh est disponible) ---
+pwsh_bin=""
+if command -v pwsh >/dev/null 2>&1; then
+  pwsh_bin="pwsh"
+elif command -v pwsh.exe >/dev/null 2>&1; then
+  pwsh_bin="pwsh.exe"
+fi
+if [ -n "$pwsh_bin" ]; then
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    git show ":$path" > "$tmp_file"
+    if ! "$pwsh_bin" -NoProfile -Command '$tokens=$null; $errors=$null; [System.Management.Automation.Language.Parser]::ParseFile($args[0],[ref]$tokens,[ref]$errors) | Out-Null; if($errors.Count){$errors|ForEach-Object{$_.Message}; exit 1}' "$tmp_file" >/dev/null; then
+      printf 'pre-commit: ERREUR — syntaxe PowerShell invalide : %s\n' "$path" >&2
+      exit 1
+    fi
+  done < <(git diff --cached --name-only --diff-filter=ACM -- '*.ps1')
 fi
 
 # --- Syntaxe Nix des fichiers indexés (optionnel : Nix absent côté Windows) ---

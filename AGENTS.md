@@ -44,8 +44,10 @@
   atomique, comme `scripts/bootstrap-host.sh` avant de composer `authorized_keys`
   ; ne jamais committer de CRLF et vérifier les octets en cas de doute.
 - Hook local `git config core.hooksPath .githooks` : `.githooks/pre-commit` exécute
-  `scripts/check-connections.sh` puis refuse les secrets/paramètres locaux indexés,
-  tout CR (LF partout) et la syntaxe Bash/Nix invalide (contrôles Nix conditionnels).
+  `scripts/check-connections.sh`, refuse les secrets/paramètres locaux indexés,
+  contrôle les CRLF et les espaces Git (`git diff --check`), valide la structure
+  du gabarit `secrets/backup.conf.example` puis vérifie les syntaxes Bash,
+  PowerShell et Nix indexées (contrôles Nix/PowerShell conditionnels).
 - Accès SSH autonome à l'hôte : clé `~/.ssh/id_ed25519` du poste installée dans
   `authorized_keys` de `admin@<NIXLAB_SSH_HOST>`. Commandes non interactives :
   `ssh -o BatchMode=yes admin@<ip> '...'`.
@@ -292,7 +294,7 @@ secrets/backup.conf.example        Gabarit INI unique : blocs [nom] (rclone + pa
 .ssh/connections.conf.example      Modèle des paramètres SSH locaux (ignoré par Git)
 quality/                           Dossier local ignoré Git — exclu de l'analyse agent (§2) sauf demande explicite
 reference_docs/                    Dossier local ignoré Git — exclu de l'analyse agent (§2) sauf demande explicite
-.githooks/pre-commit              Hook : connexions, secrets, LF partout, syntaxe Bash/Nix
+.githooks/pre-commit              Hook : connexions, secrets, LF/whitespace, structure backup.conf, syntaxe Bash/PowerShell/Nix
 ```
 
 - `hardware-configuration.nix` est généré : ne jamais l'éditer manuellement.
