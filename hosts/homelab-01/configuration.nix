@@ -163,5 +163,10 @@ in
   # (rapport d'IP, arrêt propre, etc.). Requis car l'hôte tourne dans une VM PVE.
   services.qemuGuest.enable = true;
 
+  # Console série pour l'accès via Proxmox (ttyS0) ; désactive l'autologin
+  # sur les getty pour éviter une session ouverte sans authentification.
+  services.getty.autologinUser = null;
+  systemd.services."serial-getty@ttyS0".enable = true;
+
   system.stateVersion = "26.11";
 }
