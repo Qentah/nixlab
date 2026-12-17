@@ -51,6 +51,8 @@ in
     description = "Administrateur du lab";
     extraGroups = [ "networkmanager" "wheel" "incus-admin" ];
     # Mot de passe défini manuellement sur l'hôte existant (« passwd admin »).
+    # Il reste utile pour sudo et la console locale (Proxmox/ttyS0) ; SSH
+    # n'accepte que les clés (voir services.openssh ci-dessous).
     # Pour une installation neuve, le définir ici avant le premier switch.
   };
 
@@ -60,9 +62,16 @@ in
 
   nixpkgs.config.allowUnfree = true;
 
+  # SSH : authentification par clé uniquement. `lib.mkDefault` permet de
+  # réactiver localement le mot de passe via une surcharge explicite (module
+  # non versionné) en cas de perte de clé ; l'accès de secours reste la console
+  # Proxmox (ttyS0), qui utilise le mot de passe défini sur l'hôte.
   services.openssh = {
     enable = true;
-    settings.PasswordAuthentication = lib.mkDefault true;
+    settings = {
+      PasswordAuthentication = lib.mkDefault false;
+      KbdInteractiveAuthentication = lib.mkDefault false;
+    };
   };
 
   environment.systemPackages = with pkgs; [
@@ -71,11 +80,15 @@ in
     jq
   ];
 
-  # Le pare-feu autorise SSH/HTTP/HTTPS et le port public Incus ; le bridge
-  # Incus est déclaré de confiance pour que les conteneurs joignent l'hôte et Internet.
-  # Le port UI Incus (nixlab.incusUiPort) n'est PLUS ouvert : l'UI/API Incus
-  # n'écoute que sur le loopback (hosts/homelab-01/incus.nix) et est exposée
-  # au LAN/Internet uniquement via Caddy (incus.<domaine>:<port public>).
+  # Le pare-feu autorise SSH/HTTP/HTTPS et le port public de l'UI Incus ; le
+  # bridge Incus est déclaré de confiance pour que les conteneurs joignent
+  # l'hôte et Internet.
+  # Pourquoi cfg.incusPublicPort (8443) reste ouvert : c'est le port d'écoute
+  # de Caddy sur hostLanIp, nécessaire au contrôle `verify` et à l'accès
+  # LAN/VPN. Le démon incusd, lui, n'écoute que sur le loopback
+  # (hosts/homelab-01/incus.nix) : aucun accès direct n'existe. La restriction
+  # d'accès (sources LAN/VPN uniquement, 403 sinon) est appliquée par Caddy
+  # via un matcher `remote_ip` sur le site Incus — voir services.caddy.
   networking.nftables.enable = true;
   networking.firewall = {
     enable = true;
@@ -146,10 +159,24 @@ in
         tls {
           dns infomaniak {$INFOMANIAK_API_TOKEN}
         }
-        reverse_proxy https://127.0.0.1:${toString cfg.incusUiPort} {
-          transport http {
-            tls_insecure_skip_verify
+        # UI/API d'administration Incus : accès limité aux plages privées
+        # (RFC 1918, loopback et ULA via « private_ranges ») et au plan
+        # d'adressage Tailscale 100.64.0.0/10, que « private_ranges » ne
+        # couvre pas. `remote_ip` porte sur l'IP source réelle vue par Caddy
+        # (pas d'en-tête X-Forwarded-For) : toute autre source reçoit un 403.
+        # Le port 8443 reste ouvert dans le pare-feu hôte pour Caddy ; c'est
+        # ici, et non en amont, que l'accès à l'administration est restreint.
+        @admin remote_ip private_ranges 100.64.0.0/10
+        handle @admin {
+          reverse_proxy https://127.0.0.1:${toString cfg.incusUiPort} {
+            transport http {
+              tls_insecure_skip_verify
+            }
           }
+        }
+        # Repli explicite : source hors LAN/VPN d'administration.
+        handle {
+          respond 403
         }
       }
     '';

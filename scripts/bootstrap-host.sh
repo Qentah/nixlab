@@ -42,19 +42,18 @@ chmod 644 "$NIXLAB_AUTHORIZED_KEYS_FILE"
 log "clés publiques prêtes pour les conteneurs"
 
 # --- 3. Configuration matérielle (UUID disque réel) ---
-# hardware-configuration.nix ne doit JAMAIS être commité avec un UUID figé :
-# il est généré sur l'hôte pour correspondre au disque réel. Sans cette étape,
-# le nixos-rebuild utilise un UUID stale → initrd timeout au boot.
+# hardware-configuration.nix est géré sur l'hôte dans
+# /etc/nixos/hardware-configuration.nix et importé par chemin absolu depuis
+# hosts/homelab-01/configuration.nix. Il n'est JAMAIS copié dans le dépôt :
+# il dépend du disque réel, et un UUID figé provoquerait un initrd timeout au
+# boot. Le générer ici uniquement s'il manque sur l'hôte.
 if command -v nixos-generate-config >/dev/null 2>&1; then
   if [ ! -s /etc/nixos/hardware-configuration.nix ]; then
     sudo nixos-generate-config
     log "hardware-configuration.nix généré (/etc/nixos/)"
   fi
-  # Toujours synchroniser la copie du dépôt avec la version générée sur l'hôte
-  if [ -s /etc/nixos/hardware-configuration.nix ]; then
-    sudo cp /etc/nixos/hardware-configuration.nix "$REPO_DIR/hosts/homelab-01/hardware-configuration.nix"
-    sudo chown "$(id -u):$(id -g)" "$REPO_DIR/hosts/homelab-01/hardware-configuration.nix"
-    log "hardware-configuration.nix synchronisé depuis /etc/nixos/"
+  if [ ! -s /etc/nixos/hardware-configuration.nix ]; then
+    log_warn "hardware-configuration.nix toujours absent après nixos-generate-config (/etc/nixos/)"
   fi
 else
   log_warn "nixos-generate-config absent : hardware-configuration.nix non régénéré"

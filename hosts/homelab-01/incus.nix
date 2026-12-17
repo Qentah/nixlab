@@ -17,15 +17,18 @@ in
     enable = true;
     # Interface web Incus : activée, mais le démon n'écoute que sur le loopback
     # (core.https_address = 127.0.0.1). L'exposition externe se fait via Caddy
-    # (incus.nixlab.qenta.fr:8443) — voir hosts/homelab-01/configuration.nix.
+    # (incus.nixlab.qenta.fr:8443), restreint aux sources LAN/VPN
+    # d'administration — voir hosts/homelab-01/configuration.nix.
     ui.enable = true;
 
     preseed = {
       config = {
-        # L'UI/API Incus n'est plus exposée sur le LAN : elle n'écoute que sur
-        # le loopback. L'accès externe se fait via Caddy (incus.nixlab.qenta.fr:8443),
-        # qui relaie vers ce port en HTTPS avec vérification TLS désactivée
-        # côté backend (certificat auto-signé d'Incus). Voir configuration.nix.
+        # Le démon Incus n'écoute que sur le loopback : aucun accès direct
+        # depuis le LAN. L'accès externe passe par Caddy
+        # (incus.nixlab.qenta.fr:8443), limité aux sources LAN/VPN
+        # d'administration (403 sinon), qui relaie vers ce port en HTTPS avec
+        # vérification TLS désactivée côté backend (certificat auto-signé
+        # d'Incus). Voir configuration.nix.
         "core.https_address" = "127.0.0.1:${toString cfg.incusUiPort}";
       };
 

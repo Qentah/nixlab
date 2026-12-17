@@ -28,20 +28,19 @@ step_host() {
   require_cmd nixos-rebuild
   cd "$REPO_DIR"
 
-  # S'assurer que hardware-configuration.nix existe et correspond au disque réel.
-  # Ce fichier est généré sur l'hôte (jamais commité avec un UUID figé) :
-  # sans lui, le nixos-rebuild utilise un UUID stale → initrd timeout au boot.
+  # S'assurer que hardware-configuration.nix existe sur l'hôte : ce fichier est
+  # géré dans /etc/nixos/hardware-configuration.nix et importé par chemin absolu
+  # depuis hosts/homelab-01/configuration.nix. Il n'est JAMAIS copié dans le
+  # dépôt (UUID disque réel, jamais commité) : sans lui, le nixos-rebuild
+  # utiliserait un UUID stale → initrd timeout au boot.
   if [ ! -s /etc/nixos/hardware-configuration.nix ]; then
     log "génération de hardware-configuration.nix (nixos-generate-config)…"
+    require_cmd nixos-generate-config
     sudo nixos-generate-config
   fi
-  if [ -s /etc/nixos/hardware-configuration.nix ]; then
-    sudo cp /etc/nixos/hardware-configuration.nix "$REPO_DIR/hosts/homelab-01/hardware-configuration.nix"
-    sudo chown "$(id -u):$(id -g)" "$REPO_DIR/hosts/homelab-01/hardware-configuration.nix"
-    log "hardware-configuration.nix synchronisé depuis /etc/nixos/"
-  else
-    die "hardware-configuration.nix absent : exécuter nixos-generate-config sur l'hôte"
-  fi
+  [ -s /etc/nixos/hardware-configuration.nix ] \
+    || die "hardware-configuration.nix absent de /etc/nixos : exécuter nixos-generate-config sur l'hôte"
+  log "hardware-configuration.nix présent (/etc/nixos/, importé par chemin absolu)"
 
   # S assurer que /etc/nix/nix.conf a les fonctionnalités expérimentales
   # (le fichier système peut avoir été régénéré sans experimental-features).

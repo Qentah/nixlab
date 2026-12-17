@@ -14,20 +14,20 @@
 | --- | --- |
 | Projet | Homelab NixOS + Incus : Caddy (hôte) + Vaultwarden (conteneur) |
 | Hôte | `homelab-01`, NixOS headless, nixpkgs `nixos-26.11` (épinglé dans `flake.lock`) |
+| Matériel | `/etc/nixos/hardware-configuration.nix` sur l'hôte uniquement, importé par chemin absolu ; jamais copié dans le dépôt |
 | Instance | `vault-01` (conteneur LXC NixOS), Vaultwarden sur `0.0.0.0:8222` |
-| Domaine de base | `nixlab.qenta.fr` → `https://vault.nixlab.qenta.fr:443`, `https://incus.nixlab.qenta.fr:8443` |
+| Domaine de base | `nixlab.qenta.fr` → `https://vault.nixlab.qenta.fr:443`, `https://incus.nixlab.qenta.fr:8443` (UI/API restreinte LAN/VPN, `403` sinon) |
 | Réseau Incus | bridge `incusbr0`, `10.20.10.0/24`, passerelle `10.20.10.1`, `vault-01` = `10.20.10.20` |
 | Réseau hôte | tout automatique via DHCP (adresse, passerelle, DNS) ; seule l'IP de l'hôte est définie dans la conf (`NIXLAB_SSH_HOST`, réservation DHCP) |
 | Rollback / état | aucun rollback dans le code : toute remise à zéro est faite directement sur l'hôte puis reconstruite sainement depuis le dépôt |
 | Rebuild | optimisé et scopé : ne reconstruire que le modifié (étapes `deploy.sh`, cache Nix, SHA-256 image), écritures atomiques |
-| Fins de ligne | LF partout, anciens et nouveaux fichiers (attention aux `\r` Windows, notamment clés : normalisation type `bootstrap-host.sh`) |
+| Fins de ligne | LF partout, anciens et nouveaux fichiers (attention aux `\r` Windows, notamment clés : normalisation type `bootstrap-host.sh` et `setup.ps1` avant `install`) |
 | Image de base | alias Incus `nixlab-nixos` (tarball NixOS, `system.build.tarball`) |
 | Stockage | pool Incus Btrfs `nixlab-btrfs` (8 GiB), volume `nixlab-vaultwarden` → `/var/lib/vaultwarden` |
 | Sauvegardes | snapshot froid horaire local Btrfs (168 max, 7 j max) ; export full quotidien chiffré `age` vers les cibles distantes actives déclarées hors dépôt dans `/etc/nixlab/backup.conf` (fichier INI unique : blocs `[nom]` non commentés = réglages rclone + `path` + `day`, `pass` obscurci au déploiement, au moins un bloc actif, ajout/suppression/modification libres) avec garde de fraîcheur ; CLI `nixlab-vault-backup` (`snapshot`/`export-daily`/`drill`/`restore`/`restore-archive`) ; `verify` bloquant sur timers et fraîcheur par cible |
-| Admin | utilisateur `admin` (SSH par clé, sudo wheel sans mot de passe dans les conteneurs) |
+| Admin | utilisateur `admin` (SSH **clés uniquement** sur l'hôte et les conteneurs ; mot de passe réservé à `sudo` et à la console Proxmox/ttyS0 ; sudo wheel sans mot de passe dans les conteneurs) |
 | Déploiement | `./scripts/deploy.sh <étape>` — étapes : `host image instances secrets configs verify all` |
 | Poste de dev | Windows + PowerShell 7 ; **Nix indisponible localement** ; validation Nix sur l'hôte |
-| Dossiers exclus | `quality/` et `reference_docs/` : jamais lus, recherchés ni analysés, sauf demande explicite de l'utilisateur |
 | Langue | commentaires et documentation en **français** |
 
 ---
@@ -41,15 +41,28 @@
   `* text=auto eol=lf`. Windows ajoute parfois des `\r` (notamment à la création ou
   au transfert de clés SSH et de fichiers générés), ce qui casse Bash, Nix et SSH.
   Normaliser à l'écriture avec `sed 's/\r$//'` + fichier temporaire + `mv`
-  atomique, comme `scripts/bootstrap-host.sh` avant de composer `authorized_keys`
-  ; ne jamais committer de CRLF et vérifier les octets en cas de doute.
+  atomique, comme `scripts/bootstrap-host.sh` avant de composer `authorized_keys`.
+  Côté PowerShell, `scripts/setup.ps1` normalise en LF **tous** les fichiers texte
+  déposés dans `~/.nixlab-setup` (`connections.conf`, `caddy.env`, clé publique,
+  `backup.conf` s'il existe) avant leur `install` ; ne jamais committer de CRLF
+  et vérifier les octets en cas de doute.
+- **`hardware-configuration.nix` hors dépôt** : généré sur l'hôte dans
+  `/etc/nixos/hardware-configuration.nix` (`nixos-generate-config`), importé par
+  chemin absolu dans `hosts/homelab-01/configuration.nix`. Ne jamais le copier
+  dans le dépôt ni le committer (UUID disque propre à la machine) ; il est généré
+  s'il manque par `bootstrap-host.sh` et `deploy.sh host`.
 - Hook local `git config core.hooksPath .githooks` : `.githooks/pre-commit` exécute
   `scripts/check-connections.sh`, refuse les secrets/paramètres locaux indexés,
   contrôle les CRLF et les espaces Git (`git diff --check`), valide la structure
   du gabarit `secrets/backup.conf.example` puis vérifie les syntaxes Bash,
   PowerShell et Nix indexées (contrôles Nix/PowerShell conditionnels).
-- Accès SSH autonome à l'hôte : clé `~/.ssh/id_ed25519` du poste installée dans
-  `authorized_keys` de `admin@<NIXLAB_SSH_HOST>`. Commandes non interactives :
+- Accès SSH autonome à l'hôte : clé dédiée du poste (`NIXLAB_SSH_IDENTITY_FILE`,
+  `.ssh/nixlab_ed25519` dans le gabarit) installée dans `authorized_keys` de
+  `admin@<NIXLAB_SSH_HOST>`. **SSH hôte en clés uniquement** :
+  `PasswordAuthentication` et `KbdInteractiveAuthentication` à `false` via
+  `lib.mkDefault` (surcharge locale non versionnée possible pour l'accès de
+  secours) ; le mot de passe `admin` reste réservé à `sudo` et à la console
+  Proxmox/ttyS0. Commandes non interactives :
   `ssh -o BatchMode=yes admin@<ip> '...'`.
 - sudo sur l'hôte sans tty : primer avec `echo <pass> | sudo -S -p "" -v`, puis
   commander avec `ssh -tt` (les sudo *internes* des scripts exigent un vrai tty).
@@ -58,11 +71,6 @@
 - Secrets : jamais dans Git, jamais dans le store Nix, jamais dans les journaux.
   Ne vérifier que leur *présence*, leurs *permissions* et leur *validité structurelle*.
 - Ne pas déployer (`deploy.sh`) sans demande explicite de l'utilisateur.
-- **Analyse interdite de `quality/` et `reference_docs/`** : ces dossiers locaux
-  (ignorés par Git via `.git/info/exclude`) ne doivent jamais être lus, listés,
-  recherchés (`grep`, glob) ni analysés, **sauf demande explicite de l'utilisateur**
-  dans la conversation en cours. Ne pas les citer comme source ni les modifier sans
-  demande explicite.
 
 ---
 
@@ -95,6 +103,7 @@ Poste opérateur (Windows)
               ├─ Caddy : terminaison TLS + reverse proxy
               │    ├─ https://vault.nixlab.qenta.fr:443 → 10.20.10.20:8222
               │    └─ https://incus.nixlab.qenta.fr:8443 → 127.0.0.1:8443 (loopback)
+              │         └─ @admin remote_ip private_ranges 100.64.0.0/10 ; sinon 403
               ├─ incusd : cycle de vie des instances (pas d'agent invité en LXC)
               ├─ pool Incus « nixlab-btrfs » (Btrfs, 8 GiB)
               └─ bridge incusbr0 (NAT, 10.20.10.0/24)
@@ -114,8 +123,20 @@ Poste opérateur (Windows)
   reste un domaine séparé déclaré dans `nixlab.network.*`.
 - Le port `8222` est ouvert dans le pare-feu du conteneur pour le trafic du bridge
   uniquement ; contrôle négatif explicite dans `deploy.sh verify` sur `HOST_LAN_IP:8222`.
-- Pare-feu hôte : `22` (SSH), `80` (redirection HTTPS), `443` (Vaultwarden),
-  `8443` (interface Incus — voir §11 : recommandation de restreindre ce port).
+- Pare-feu hôte : `22` (SSH, clés uniquement), `80` (redirection HTTPS), `443`
+  (Vaultwarden), `8443` (interface Incus). `8443` reste ouvert car c'est **Caddy**
+  qui écoute sur `hostLanIp` (accès LAN/VPN et contrôle `verify`) ; le démon
+  `incusd` n'écoute que sur `127.0.0.1:8443`. Ne pas retirer `8443` sans revoir
+  Caddy et `verify`.
+- **UI/API Incus** : le site Caddy `incus.<domaine>:8443` n'autorise que
+  `@admin remote_ip private_ranges 100.64.0.0/10` (RFC 1918, loopback, ULA +
+  plan Tailscale) → `reverse_proxy https://127.0.0.1:8443` ; toute autre source
+  reçoit `403` (`handle { respond 403 }`). `remote_ip` porte sur l'IP source
+  réelle du pair (pas `X-Forwarded-For`).
+- **SSH** : clés uniquement sur l'hôte comme dans les conteneurs
+  (`PasswordAuthentication` et `KbdInteractiveAuthentication` à `false` via
+  `lib.mkDefault`, surcharge locale possible) ; le mot de passe `admin` reste
+  pour `sudo` et la console Proxmox/ttyS0 (accès de secours).
 - TLS : domaines publics via plugin DNS **Infomaniak** (challenge DNS-01, token dans
   `/etc/nixlab/caddy.env`) ; accès par IP de l'hôte via CA interne (`tls internal`,
   site qualifié par IP + redirection `http://IP` → HTTPS ; `skip_install_trust`).
@@ -249,8 +270,8 @@ modules/common.nix (nixlab.*)
 | `image.volume` | `nixlab-vaultwarden` |
 | `image.pool` / `poolSize` | `nixlab-btrfs` / `8GiB` |
 | `vaultwardenPort` | `8222` (interne, jamais publié) |
-| `incusUiPort` | `8443` (démon sur loopback hôte, publié par Caddy) |
-| `vaultPublicPort` / `incusPublicPort` | `443` / `8443` |
+| `incusUiPort` | `8443` (écoute `127.0.0.1:8443` du démon, backend Caddy) |
+| `vaultPublicPort` / `incusPublicPort` | `443` / `8443` (Caddy sur `hostLanIp` ; site Incus restreint `@admin`, `403` sinon) |
 | `adminUser` | `admin` |
 | `backup.snapshotPrefix` / `backup.fullPrefix` | `nixlab-hourly` / `nixlab-vaultwarden-full` |
 | `backup.localKeep` | `168` (7 j × 24 h) |
@@ -271,10 +292,9 @@ flake.nix                          Composition des 3 configurations NixOS
 flake.lock                         Épinglage nixpkgs (suivi Git)
 modules/common.nix                 Options nixlab.* partagées (source de vérité)
 modules/container-base.nix         Socle NixOS des conteneurs
-hosts/homelab-01/configuration.nix Composition système de l'hôte (admin, Caddy, pare-feu)
-- `hosts/homelab-01/hardware-configuration.nix`  Généré sur l'hôte par `nixos-generate-config` → `/etc/nixos/hardware-configuration.nix`, importé par chemin absolu dans `configuration.nix`. **Jamais commité** (UUID disque spécifique à la machine). Régénéré automatiquement par `bootstrap-host.sh` et `deploy.sh host`.
+hosts/homelab-01/configuration.nix Composition système de l'hôte (admin, Caddy, pare-feu, SSH clés seules, restriction UI Incus)
 hosts/homelab-01/networking.nix    Réseau LAN hôte : NetworkManager en DHCP intégral, aucune IP/passerelle/DNS statique
-hosts/homelab-01/incus.nix         Daemon, preseed (bridge, pool, profil), écoute loopback
+hosts/homelab-01/incus.nix         Daemon, preseed (bridge, pool, profil), écoute loopback uniquement
 hosts/homelab-01/backup.nix        Sauvegardes : timers systemd (snapshot horaire + export full quotidien) et CLI nixlab-vault-backup
 containers/base/configuration.nix  Modèle d'image minimal (DHCP)
 containers/vaultwarden/configuration.nix  Vaultwarden :8222, réseau statique, pare-feu
@@ -282,12 +302,12 @@ scripts/facts.nix                  Conversion options flake → affectations she
 scripts/lab.env                    Environnement partagé des scripts (exige nix eval)
 scripts/lib.sh                     Helpers : log/log_warn/die/require_cmd/instance_ready/
                                    wait_instance/incus_instance_ip/volume_path/age_pub
-scripts/bootstrap-host.sh          Préparation poste/hôte : Nix flakes, clé SSH conteneurs
+scripts/bootstrap-host.sh          Préparation hôte : Nix flakes, clés SSH conteneurs, hardware-configuration.nix généré s'il manque
 scripts/build-image.sh             Build tarball → extraction rootfs → import Incus (sudo)
 scripts/deploy.sh                  Orchestration : host image instances secrets configs verify all
 scripts/backup.sh                  CLI nixlab-vault-backup : snapshot froid, export-daily vers cibles déclarées, drill, restore, restore-archive, list
-scripts/setup.ps1                  Parcours PowerShell de préparation + déploiement complet (copie clé publique destinataire + backup.conf s'il existe)
-scripts/bootstrap-windows.ps1      Bootstrap Windows : clone distant, clé Ed25519, alias ssh nixlab
+scripts/setup.ps1                  Parcours PowerShell de préparation + déploiement complet (clé publique destinataire, backup.conf ; normalise en LF tous les fichiers transférés)
+scripts/bootstrap-windows.ps1      Bootstrap Windows : clone distant (dirname quoté), clé Ed25519, ajout sûr dans authorized_keys (saut de ligne), alias ssh nixlab
 scripts/provision-ssh.sh           Provisionnement des paramètres SSH et de la clé publique
 secrets/caddy.env.example          Exemple sans secret du token DNS Caddy
 secrets/backup.conf.example        Gabarit INI unique : blocs [nom] (rclone + path + day ; pass en clair, LAN seul par défaut, WebDAV commenté)
@@ -297,10 +317,12 @@ reference_docs/                    Dossier local ignoré Git — exclu de l'anal
 .githooks/pre-commit              Hook : connexions, secrets, LF/whitespace, structure backup.conf, syntaxe Bash/PowerShell/Nix
 ```
 
-- `hardware-configuration.nix` est généré : ne jamais l'éditer manuellement.
-- Aucune adresse DNS n'est codée en dur : `vault-01` (IP statique) utilise comme
-  DNS la passerelle du pont Incus, c'est-à-dire le dnsmasq que le DHCP du pont
-  distribue aux conteneurs en DHCP (`containers/base`).
+- `hardware-configuration.nix` **n'est pas dans l'arborescence du dépôt** : il
+  vit uniquement sur l'hôte dans `/etc/nixos/hardware-configuration.nix`
+  (généré par `nixos-generate-config`), importé par chemin absolu dans
+  `hosts/homelab-01/configuration.nix`. Jamais copié ni commité (UUID disque
+  spécifique à la machine) ; `bootstrap-host.sh` et `deploy.sh host` le génèrent
+  s'il manque, `deploy.sh host` échoue s'il reste absent.
 - Hypothèses matérielles propres à cette machine : GRUB `/dev/sda`, NAT `ens18`.
 - `TRUSTED_PROXIES` dans `containers/vaultwarden/configuration.nix` recopie des
   valeurs réseau existant dans `common.nix` : duplication connue, à dériver de
@@ -320,7 +342,7 @@ si l'env était absent).
 
 | Étape | Effet | Préconditions |
 | --- | --- | --- |
-| `host` | Applique la config NixOS de l'hôte (`nixos-rebuild`), installe `/etc/nixlab/caddy.env` (0600), `/etc/nixlab/age-recipient.pub` (0644, clé **publique** SSH de l'opérateur depuis `~/.config/nixlab/backup-recipient.pub` ou `NIXLAB_OPERATOR_PUBLIC_KEY_FILE`) et, s'il existe, `/etc/nixlab/backup.conf` (0640 root:wheel, cibles + rclone) depuis `~/.config/nixlab/` | `secrets/caddy.env` présent sur le poste ; sudo via tty ; fichier de sauvegarde optionnel (avertissement s'il manque) |
+| `host` | Vérifie `/etc/nixos/hardware-configuration.nix` et le génère via `nixos-generate-config` s'il manque (jamais copié dans le dépôt ; échec s'il reste absent), applique la config NixOS de l'hôte (`nixos-rebuild`), installe `/etc/nixlab/caddy.env` (0600), `/etc/nixlab/age-recipient.pub` (0644, clé **publique** SSH de l'opérateur depuis `~/.config/nixlab/backup-recipient.pub` ou `NIXLAB_OPERATOR_PUBLIC_KEY_FILE`) et, s'il existe, `/etc/nixlab/backup.conf` (0640 root:wheel, cibles + rclone) depuis `~/.config/nixlab/` | `nixos-generate-config` et `nixos-rebuild` sur l'hôte ; `secrets/caddy.env` présent sur le poste ; sudo via tty ; fichier de sauvegarde optionnel (avertissement s'il manque) |
 | `image` | Build tarball, compare SHA-256 avec l'image Incus, extrait `rootfs/` + import si changé | Nix sur l'hôte ; import = euid root (sudo) |
 | `instances` | Crée `vault-01` + volume `nixlab-vaultwarden` monté sur `/var/lib/vaultwarden` | Image `nixlab-nixos` importée |
 | `secrets` | Génère `ADMIN_TOKEN` aléatoire sur l'hôte (`~/.config/nixlab/vaultwarden.env`, 0600) et le pousse dans l'instance (0600) | Instance démarrée |
@@ -329,6 +351,9 @@ si l'env était absent).
 | `all` | Les six étapes dans l'ordre | Réservé à l'installation / déploiement complet |
 
 - Pour un changement applicatif courant : `./scripts/deploy.sh configs` seul.
+- `bootstrap-host.sh` et `deploy.sh host` génèrent
+  `/etc/nixos/hardware-configuration.nix` s'il manque ; `deploy.sh host` échoue
+  (`die`) s'il reste absent. Aucune copie dans le dépôt.
 - `build-image.sh` n'a pas besoin d'être lancé séparément avant `all`.
 - Comportement idempotent visé : seconde exécution sans effet destructeur ;
   l'étape `image` saute extraction/import si le SHA-256 du tarball est inchangé.
@@ -432,10 +457,13 @@ n'ajoute aucune étape à `deploy.sh` (installation des unités/timers via l'ét
    doit correspondre à une **réservation DHCP** (interface/passerelle/DNS restent
    en DHCP ; cette adresse sert à l'écoute Caddy et aux vérifications).
 2. `.\scripts\bootstrap-windows.ps1` : première connexion SSH interactive
-   (empreinte/mot de passe), clone du dépôt sur l'hôte, clé Ed25519 dédiée,
-   installation de la clé publique, alias `ssh nixlab`, vérification sans
-   interaction. Crée le marqueur `.ssh/bootstrap-success` (bootstrap Windows OK ;
-   ne prouve pas qu'un déploiement NixOS/Incus a eu lieu).
+   (empreinte ; mot de passe uniquement sur un hôte neuf, avant l'application de
+   la config SSH clés-uniquement), clone du dépôt sur l'hôte (`dirname` quoté :
+   chemins avec espaces supportés), clé Ed25519 dédiée, ajout de la clé publique
+   dans `~/.ssh/authorized_keys` (doublon `grep -Fxq`, saut de ligne inséré si le
+   fichier n'en finit pas un, modes 700/600), alias `ssh nixlab`, vérification
+   non interactive sans mot de passe. Crée le marqueur `.ssh/bootstrap-success`
+   (bootstrap Windows OK ; ne prouve pas qu'un déploiement NixOS/Incus a eu lieu).
 3. Renseigner `secrets/caddy.env` (voir `secrets/caddy.env.example`).
 4. Pour les sauvegardes hors site : utiliser la clé SSH de connexion de l'opérateur
    (celle du poste, déjà en place), conserver la clé privée dans le gestionnaire de
@@ -452,6 +480,12 @@ n'ajoute aucune étape à `deploy.sh` (installation des unités/timers via l'ét
    (0600). Pour ajouter, modifier ou supprimer une cible plus tard : éditer
    `~/.config/nixlab/backup.conf` sur l'hôte puis `./scripts/deploy.sh host`.
 
+`.\scripts\setup.ps1` exécute le parcours complet : bootstrap Windows, transfert
+de `connections.conf`, de la clé publique opérateur, de `caddy.env` et, s'il
+existe, `backup.conf` dans `~/.nixlab-setup` (0700, umask 077). Tous ces fichiers
+texte sont normalisés en LF (`sed 's/\r$//'`) avant leur `install` (modes
+600/644), puis `bootstrap-host.sh` et `deploy.sh all` sont lancés sur l'hôte.
+
 ### Cycle courant (changement de configuration)
 
 ```bash
@@ -464,6 +498,10 @@ nix flake check
 ```
 
 `./scripts/deploy.sh all` uniquement pour une installation ou un déploiement complet.
+
+Pour un changement de configuration de l'hôte : `./scripts/deploy.sh host`
+(génère `/etc/nixos/hardware-configuration.nix` s'il manque, jamais copié dans
+le dépôt), puis `./scripts/deploy.sh verify`.
 
 ### Sauvegardes et restauration (sur l'hôte)
 
@@ -510,6 +548,22 @@ pour reconstruire l'état sain depuis le dépôt.
 - Pas de secrets dans Git ni dans le store Nix ; pas de compilation dans les
   conteneurs (l'hôte copie la clôture construite).
 - Vaultwarden jamais exposé directement ; `8222` reste interne.
+- **UI/API Incus** : `incusd` n'écoute que sur `127.0.0.1:8443` ; seul Caddy
+  expose `incus.<domaine>:8443` sur `hostLanIp`, avec
+  `@admin remote_ip private_ranges 100.64.0.0/10` → `reverse_proxy` et repli
+  `handle { respond 403 }`. `8443` reste ouvert au pare-feu car c'est le port
+  d'écoute de Caddy (LAN/VPN et `verify`) : ne pas le retirer sans revoir Caddy
+  et `verify` ; ne jamais exposer `incusd` directement.
+- **SSH hôte** : clés uniquement (`PasswordAuthentication` et
+  `KbdInteractiveAuthentication` à `false` via `lib.mkDefault`, surcharge locale
+  possible pour l'accès de secours) ; le mot de passe `admin` reste réservé à
+  `sudo` et à la console Proxmox/ttyS0. Les conteneurs appliquent déjà clés
+  uniquement.
+- **`hardware-configuration.nix`** : vit uniquement sur l'hôte dans
+  `/etc/nixos/hardware-configuration.nix`, importé par chemin absolu par
+  `hosts/homelab-01/configuration.nix` ; jamais copié ni commité dans le dépôt.
+  `bootstrap-host.sh` et `deploy.sh host` le génèrent s'il manque (échec de
+  `deploy.sh` s'il reste absent).
 - Un seul orchestrateur de référence : `deploy.sh` (Bash). `setup.ps1` reste un
   parcours de préparation secondaire — ne pas en faire un second orchestrateur.
 - Pas de nouvelle couche d'abstraction sans besoin opérationnel démontré.
@@ -542,14 +596,19 @@ pour reconstruire l'état sain depuis le dépôt.
   fichier temporaire + `mv` ; ne jamais relancer une reconstruction globale sans
   besoin.
 - **LF partout** : anciens et nouveaux fichiers ; normaliser les sorties
-  Windows (`\r`, notamment clés) selon le motif `bootstrap-host.sh`
-  (`sed 's/\r$//'` + `mv` atomique) — voir §2.
+  Windows (`\r`, notamment clés, `connections.conf`, `caddy.env`, `backup.conf`)
+  selon le motif `bootstrap-host.sh` (`sed 's/\r$//'` + `mv` atomique) ; côté
+  PowerShell `setup.ps1` normalise en LF tous les fichiers texte de
+  `~/.nixlab-setup` avant `install` — voir §2.
 
-### Recommandations d'évolution connues (revue d'architecture, non appliquées)
+### Recommandations d'évolution connues (revue d'architecture)
 
-1. **P0 — Restreindre l'accès à l'API Incus** : `8443` traverse le pare-feu hôte et
-   Caddy publie l'interface d'administration. La limiter au LAN/VPN d'admin ou la
-   retirer de l'entrée publique.
+1. **Résolu (2026-12-17) — Restreindre l'accès à l'API Incus** : `incusd`
+   n'écoute que sur `127.0.0.1:8443` ; Caddy expose `incus.<domaine>:8443` sur
+   `hostLanIp` mais restreint le site par le matcher `@admin`
+   (`remote_ip private_ranges 100.64.0.0/10`) avec repli `403`. `8443` reste
+   ouvert au pare-feu car c'est le port d'écoute de Caddy (accès LAN/VPN et
+   `verify`).
 2. **Résolu (2026-12-16) — Stratégie de sauvegarde/restauration** : snapshots froids
    horaires locaux (168 max, 7 j), exports full quotidiens chiffrés `age` vers les
    cibles déclarées dans `/etc/nixlab/backup.conf` (fichier unique, ex. LAN SMB3
@@ -567,9 +626,7 @@ pour reconstruire l'état sain depuis le dépôt.
    `deploy.sh` ; garder les helpers internes, supprimer seulement l'inutilisé vérifié.
 5. **P1 — Duplications restantes** : dériver `TRUSTED_PROXIES` de `nixlab.*` ;
    renforcer les assertions réseau (cohérence CIDR/adresses) si le réseau évolue ;
-   SSH hôte : `PasswordAuthentication` encore à `true` — transition vers clés seules
-   après validation de l'accès de secours ; vérifier si `allowUnfree` est réellement
-   nécessaire sur l'hôte.
+   vérifier si `allowUnfree` est réellement nécessaire sur l'hôte.
 
 ### Pièges rencontrés au déploiement réel (leçons à ne pas réapprendre)
 
@@ -580,6 +637,10 @@ pour reconstruire l'état sain depuis le dépôt.
   service (rapport d'IP, arrêt propre). Sans lui, PVE affiche « L'agent invité
   n'est pas en service ». Ne pas confondre avec l'agent invité Incus (réservé
   aux VM, pas aux conteneurs LXC).
+- SSH hôte en clés uniquement : en cas de perte de clé, l'authentification par
+  mot de passe est refusée. Utiliser la console Proxmox/ttyS0 (mot de passe
+  `admin`) ou une surcharge locale non versionnée réactivant
+  `PasswordAuthentication`/`KbdInteractiveAuthentication` (`lib.mkDefault`).
 - Session SSH et groupe `incus-admin` : le groupe est appliqué par le
   `nixos-rebuild switch` de l'étape `host`, mais la session SSH courante a
   fixé ses groupes supplémentaires au login (avant le rebuild) ; le socket
@@ -589,6 +650,9 @@ pour reconstruire l'état sain depuis le dépôt.
   appeler `incus` directement sans ce wrapper dans les scripts d'exploitation."
 - Chemins du store Nix extraits = répertoires `0555` : `rm -rf` échoue même pour le
   propriétaire (set -e tue le script) → `rm -rf ... 2>/dev/null || sudo rm -rf`.
+- `hardware-configuration.nix` copié dans le dépôt = UUID disque figé : si le
+  disque réel diffère, `initrd timeout` au boot. Le fichier reste dans
+  `/etc/nixos/` sur l'hôte et est importé par chemin absolu.
 - Conteneur LXC : le sandbox Nix échoue (« kernel namespaces ») →
   `system.installer.channel.disableSandbox = true` dans `container-base.nix`
   (service oneshot avec marqueur, `restartIfChanged = false`).
@@ -601,6 +665,11 @@ pour reconstruire l'état sain depuis le dépôt.
   automatique (aucun certificat émis, handshake rejeté). Qualifier les sites par
   IP/hôte ; `globalConfig` du module nixpkgs est une vraie option `types.lines` ;
   une syntaxe invalide = échec de **build** (`caddy fmt`), pas runtime.
+- Restriction UI Incus : `remote_ip` de Caddy évalue l'IP source **réelle** du
+  pair (pas `X-Forwarded-For`). Un NAT/proxy amont qui SNATe le trafic lui ferait
+  voir une source privée et contournerait la règle. `private_ranges` couvre
+  RFC 1918, loopback et ULA, pas `100.64.0.0/10` (Tailscale) : d'où l'ajout
+  explicite de cette plage.
 - Un conteneur résiduel avec un device proxy sur `:443` de l'hôte fait écouter
   `incusd` sur ce port et casse le handshake TLS de Caddy (curl erreur 35).
   L'architecture actuelle n'a **aucun** conteneur Caddy : Caddy tourne sur l'hôte.
@@ -612,10 +681,20 @@ pour reconstruire l'état sain depuis le dépôt.
 - `$?` après un pipeline = code de sortie du **dernier** maillon ; capturer le vrai
   exit avec `${PIPESTATUS[0]}` (bash), sinon un échec masqué passe inaperçu.
 - Windows/CRLF : un fichier généré ou transféré depuis Windows (clé publique
-  `*.pub`, `authorized_keys`, config SSH) peut contenir des `\r` qui cassent Bash,
-  Nix et SSH ; normaliser via `sed 's/\r$//'` avant écriture, comme
-  `scripts/bootstrap-host.sh` (`awk` de dédoublonnage + `mv` atomique). Côté Nix,
+  `*.pub`, `authorized_keys`, config SSH, `caddy.env`, `backup.conf`) peut
+  contenir des `\r` qui cassent Bash, Nix et SSH ; normaliser via `sed 's/\r$//'`
+  avant écriture, comme `scripts/bootstrap-host.sh` (`awk` de dédoublonnage +
+  `mv` atomique) et `scripts/setup.ps1` (normalise en LF **tous** les fichiers
+  texte de `~/.nixlab-setup` avant `install`). Côté Nix,
   `modules/container-base.nix` retire aussi le `\r` final des clés lues.
+- `authorized_keys` sans saut de ligne final : un `>>` colle la nouvelle clé à
+  la dernière ligne. `bootstrap-windows.ps1` insère un `\n` si le fichier est
+  non vide et ne finit pas par un saut de ligne, après le test de doublon
+  `grep -Fxq` ; conserver ce test et les modes 700/600.
+- PowerShell → Bash : quoter les résultats de `dirname` dans les commandes
+  distantes (`"$(dirname '…')"`), sinon un chemin contenant des espaces est
+  découpé et `mkdir`/clone échouent ; appliqué dans `setup.ps1` et
+  `bootstrap-windows.ps1`.
 - `flake.regenerate-lock` n'existe dans **aucune** version de Nix (attribut
   halluciné) : un tel bloc dans `flake.nix` fait échouer toute évaluation du flake.
 - `send_to_terminal` ne peut pas envoyer de caractères de contrôle (Ctrl+C, Échap) :
@@ -649,6 +728,27 @@ Après un déploiement explicitement demandé :
 ./scripts/deploy.sh verify    # doit être 100 % vert, contrôle négatif 8222 inclus
 ```
 
+Contrôles SSH (clés uniquement) et UI Incus :
+
+```bash
+sudo sshd -T | grep -E '^(passwordauthentication|kbdinteractiveauthentication) '
+# attendu : passwordauthentication no / kbdinteractiveauthentication no
+ssh -o PubkeyAuthentication=no -o PreferredAuthentications=password admin@<ip> true
+# attendu : refus sans demande de mot de passe (secours = console Proxmox/ttyS0)
+# UI Incus depuis le LAN ou Tailscale (attendu 200) :
+curl -kfsS --max-time 10 https://incus.<domaine>:8443/ >/dev/null
+# UI Incus depuis une source externe hors plages (attendu 403) :
+curl -ksS -o /dev/null -w '%{http_code}\n' --max-time 10 https://incus.<domaine>:8443/
+sudo ss -ltnp | grep ':8443'   # Caddy hostLanIp:8443 ; incusd 127.0.0.1:8443 uniquement
+```
+
+Fichier matériel (hôte uniquement, hors dépôt) :
+
+```bash
+test -s /etc/nixos/hardware-configuration.nix
+git ls-files hosts/homelab-01/hardware-configuration.nix   # doit ne rien renvoyer (depuis la racine du clone)
+```
+
 Contrôles de sauvegarde sur l'hôte (une fois `backup.conf` fourni) :
 
 ```bash
@@ -665,8 +765,10 @@ concernée ; n'escalader vers la checklist complète que si nécessaire. Avant
 commit, vérifier les fins de ligne (`git diff --check`, aucun `\r`).
 
 Localement (Windows) : `bash -n scripts/*.sh` si Bash est disponible, sinon
-relecture statique. L'absence d'hôte Incus empêche de conclure à un déploiement
-réel réussi — le dire explicitement plutôt que de prétendre au contraire.
+relecture statique ; vérifier que `hosts/homelab-01/hardware-configuration.nix`
+n'est pas suivi par Git. L'absence d'hôte Incus empêche de conclure à un
+déploiement réel réussi — le dire explicitement plutôt que de prétendre au
+contraire.
 
 ---
 
@@ -680,6 +782,8 @@ réel réussi — le dire explicitement plutôt que de prétendre au contraire.
 | **Preseed** | Configuration déclarative passée à `incus admin init` (bridge, pool, profil) dans `hosts/homelab-01/incus.nix`. |
 | **Volume Incus** | Volume de stockage persistant attaché à une instance (ici `nixlab-vaultwarden`). |
 | **Contrôle négatif** | Vérification qu'une exposition **ne doit pas** exister (ex. `HOST_LAN_IP:8222` injoignable). |
+| **Matcher `@admin`** | Condition Caddy `remote_ip private_ranges 100.64.0.0/10` (RFC 1918, loopback, ULA, Tailscale) qui seule autorise le proxy vers `incusd` ; repli `403`. |
+| **`hardware-configuration.nix`** | Fichier matériel propre à l'hôte, généré dans `/etc/nixos/` et importé par chemin absolu ; jamais copié dans le dépôt. |
 | **Évaluation impure** | Évaluation Nix lisant l'environnement hôte (`NIXLAB_SSH_HOST`) ; requise pour les builds de conteneurs et `facts.nix`. |
 | **Rebuild scopé (atomique)** | Reconstruction limitée au périmètre modifié (étape `deploy.sh` et configuration concernées), en réutilisant l'état/les artefacts inchangés ; bascule atomique des fichiers critiques par temporaire + `mv`. |
 | **Sans rollback** | Règle de conception : aucune annulation automatique dans le code ; la remise à zéro est faite directement sur l'hôte, puis l'état sain est reconstruit depuis le dépôt. |

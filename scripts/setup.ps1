@@ -222,9 +222,18 @@ Le dépôt local doit être propre, publié et synchronisé. Aucun secret ne ser
 
         $backupInstall = ''
         if ($backupFiles.Count -gt 0) {
-            $backupInstall = "; install -m 600 ~/$stageBackupConf ~/.config/nixlab/backup.conf && sed -i 's/\r`$//' ~/.config/nixlab/backup.conf"
+            $backupInstall = "; install -m 600 ~/$stageBackupConf ~/.config/nixlab/backup.conf"
         }
-        $prepareRemote = "set -eu; umask 077; mkdir -p $remoteRepoQ/.ssh `$(dirname $operatorKeyQ) ~/.config/nixlab; chmod 700 $remoteRepoQ/.ssh ~/.config/nixlab; install -m 600 ~/$stageConfig $remoteRepoQ/.ssh/connections.conf; install -m 644 ~/$stagePublicKey $operatorKeyQ; install -m 644 ~/$stagePublicKey ~/.config/nixlab/backup-recipient.pub; install -m 600 ~/$stageCaddy ~/.config/nixlab/caddy.env$backupInstall; rm -f ~/$stageConfig ~/$stagePublicKey ~/$stageCaddy$stageBackupExtra; rmdir ~/$stageDir"
+        # Normaliser en LF TOUS les fichiers texte dans le répertoire de dépôt
+        # privé (0700, umask 077) avant leur installation : connections.conf est
+        # sourcé par Bash via lab.env, caddy.env est lu par systemd
+        # (EnvironmentFile), la clé publique opérateur et backup.conf sont aussi
+        # des fichiers texte. sed agit sur les octets sans modifier les
+        # permissions ; les install qui suivent gardent les modes 600/644.
+        $normalizeStage = "sed -i 's/\r`$//' ~/$stageConfig ~/$stagePublicKey ~/$stageCaddy$stageBackupExtra"
+        # Le résultat de dirname est entre guillemets (substitution de commande
+        # protégée) pour qu'un chemin contenant des espaces reste un seul argument.
+        $prepareRemote = "set -eu; umask 077; $normalizeStage; mkdir -p $remoteRepoQ/.ssh `"`$(dirname $operatorKeyQ)`" ~/.config/nixlab; chmod 700 $remoteRepoQ/.ssh ~/.config/nixlab; install -m 600 ~/$stageConfig $remoteRepoQ/.ssh/connections.conf; install -m 644 ~/$stagePublicKey $operatorKeyQ; install -m 644 ~/$stagePublicKey ~/.config/nixlab/backup-recipient.pub; install -m 600 ~/$stageCaddy ~/.config/nixlab/caddy.env$backupInstall; rm -f ~/$stageConfig ~/$stagePublicKey ~/$stageCaddy$stageBackupExtra; rmdir ~/$stageDir"
         Invoke-Native -Executable $ssh -Arguments (@($sshBase) + @($target, $prepareRemote)) -Failure 'Échec de la préparation des fichiers distants'
     } finally {
         & $ssh @($sshBase + @($target, $cleanupRemote)) 2>$null

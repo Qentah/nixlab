@@ -92,16 +92,19 @@ in
       description = "Port HTTP de Vaultwarden dans vault-01 (ROCKET_PORT).";
     };
 
-    # Port TCP d'écoute de l'interface web Incus (core.https_address du démon
-    # sur l'hôte ; ouvert dans le pare-feu hôte).
+    # Port TCP d'écoute du démon Incus (core.https_address) : uniquement sur le
+    # loopback de l'hôte (127.0.0.1), utilisé comme backend par Caddy.
     incusUiPort = lib.mkOption {
       type = lib.types.port;
       default = 8443;
-      description = "Port d'écoute de l'interface web/démon Incus sur l'hôte.";
+      description = "Port d'écoute loopback du démon Incus (backend Caddy).";
     };
 
     # Ports publics des services derrière Caddy. Le port 8222 reste interne
-    # à Vaultwarden et n'est jamais ouvert sur l'hôte.
+    # à Vaultwarden et n'est jamais ouvert sur l'hôte. incusPublicPort est le
+    # port d'écoute de Caddy sur hostLanIp (ouvert au pare-feu) : le site Incus
+    # n'autorise que les sources LAN/VPN (private_ranges + 100.64.0.0/10) et
+    # répond 403 sinon ; le démon, lui, n'écoute que sur le loopback.
     vaultPublicPort = lib.mkOption {
       type = lib.types.port;
       default = 443;
@@ -110,7 +113,7 @@ in
     incusPublicPort = lib.mkOption {
       type = lib.types.port;
       default = 8443;
-      description = "Port HTTPS public de l'interface Incus derrière Caddy.";
+      description = "Port HTTPS public de l'interface Incus derrière Caddy (Caddy sur hostLanIp ; LAN/VPN seulement, 403 sinon).";
     };
 
     # Utilisateur administrateur présent dans l'image et les instances.
