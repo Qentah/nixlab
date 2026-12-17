@@ -20,6 +20,10 @@ in
     useOSProber = true;
   };
 
+  # Console série sur ttyS0 : messages de boot + démarrage automatique de
+  # serial-getty@ttyS0 (sinon le service reste inactif au boot).
+  boot.kernelParams = [ "console=ttyS0,115200" ];
+
   networking.hostName = "homelab-01";
 
   time.timeZone = "Europe/Paris";
