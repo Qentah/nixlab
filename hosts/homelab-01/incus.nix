@@ -26,9 +26,11 @@ in
         # Le démon Incus n'écoute que sur le loopback : aucun accès direct
         # depuis le LAN. L'accès externe passe par Caddy
         # (incus.nixlab.qenta.fr:8443), limité aux sources LAN/VPN
-        # d'administration (403 sinon), qui relaie vers ce port en HTTPS avec
-        # vérification TLS désactivée côté backend (certificat auto-signé
-        # d'Incus). Voir configuration.nix.
+        # d'administration (403 sinon), qui relaie vers ce port en HTTPS.
+        # Caddy épingle le certificat auto-signé d'Incus
+        # (/var/lib/incus/server.crt via tls_trust_pool) et vérifie le nom
+        # 127.0.0.1 (tls_server_name) : la vérification TLS du backend est
+        # active, pas désactivée. Voir configuration.nix (services.caddy).
         "core.https_address" = "127.0.0.1:${toString cfg.incusUiPort}";
       };
 
@@ -78,6 +80,12 @@ in
     };
   };
 
-  # Le module Incus exige nftables activé ; le pare-feu hôte le laisse faire
-  # (voir configuration.nix : firewall activé, incusbr0 en interface de confiance).
+  # Le module Incus exige nftables activé. Le pare-feu hôte ne déclare plus
+  # incusbr0 comme interface de confiance ; les règles *supplémentaires*
+  # limitées au bridge sont DNS (53 tcp/udp) et DHCP (67 udp) conteneurs → hôte.
+  # Les ports globaux 22/80/443/8443 restent joignables depuis le bridge (plus
+  # ICMP echo via allowPing) ; l'UI Incus exclut le sous-réseau du bridge
+  # (@bridge → 403 avant @admin) : un conteneur n'atteint pas l'API Incus.
+  # Le NAT sortant reste géré par Incus (ipv4.nat = true, preseed ci-dessus) ;
+  # voir configuration.nix.
 }

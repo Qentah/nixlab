@@ -60,17 +60,27 @@ in
     experimental-features = [ "nix-command" "flakes" ];
   };
 
-  nixpkgs.config.allowUnfree = true;
-
-  # SSH : authentification par clé uniquement. `lib.mkDefault` permet de
-  # réactiver localement le mot de passe via une surcharge explicite (module
-  # non versionné) en cas de perte de clé ; l'accès de secours reste la console
-  # Proxmox (ttyS0), qui utilise le mot de passe défini sur l'hôte.
+  # SSH : authentification par clé uniquement, restreinte à l'utilisateur
+  # administrateur ; root et les mots de passe vides sont refusés. Les valeurs
+  # sont en `lib.mkDefault` pour pouvoir rouvrir localement le mot de passe ou
+  # root via une surcharge explicite (module non versionné) en cas de perte de
+  # clé ; l'accès de secours reste la console Proxmox (ttyS0), qui utilise le
+  # mot de passe défini sur l'hôte. Pour rouvrir root localement, surcharger
+  # aussi `AllowUsers`. Aucun accès root SSH à l'hôte n'est utilisé : les
+  # scripts se connectent en admin (puis sudo), y compris pour `nix copy` vers
+  # les conteneurs ; l'administration des conteneurs passe par admin et
+  # `incus exec`. `MaxAuthTries` reste au défaut :
+  # les scripts `ssh -i` n'imposent pas `IdentitiesOnly=yes` et un agent SSH
+  # chargé de plusieurs clés pourrait épuiser un quota trop bas avant la bonne.
   services.openssh = {
     enable = true;
     settings = {
       PasswordAuthentication = lib.mkDefault false;
       KbdInteractiveAuthentication = lib.mkDefault false;
+      PermitRootLogin = lib.mkDefault "no";
+      PermitEmptyPasswords = lib.mkDefault false;
+      AllowUsers = lib.mkDefault [ cfg.adminUser ];
+      LoginGraceTime = lib.mkDefault 30;
     };
   };
 
@@ -81,8 +91,19 @@ in
   ];
 
   # Le pare-feu autorise SSH/HTTP/HTTPS et le port public de l'UI Incus ; le
-  # bridge Incus est déclaré de confiance pour que les conteneurs joignent
-  # l'hôte et Internet.
+  # bridge Incus n'est PAS déclaré de confiance. Seuls les flux minimaux des
+  # conteneurs vers l'hôte sont ouverts :
+  # - DNS : le dnsmasq du bridge Incus écoute sur la passerelle
+  #   (cfg.network.gateway) en TCP et UDP 53 ; c'est le résolveur distribué
+  #   par le DHCP Incus et configuré explicitement dans vault-01 ;
+  # - DHCP : requêtes des clients (dont l'image nixlab-base en DHCP) vers le
+  #   serveur dnsmasq de l'hôte en UDP 67.
+  # Le reste du trafic conteneurs → hôte est refusé. Le trafic conteneurs →
+  # Internet reste assuré par le NAT Incus (`ipv4.nat=true`, table nftables
+  # Incus) : le pare-feu NixOS ne filtre pas le forward par défaut
+  # (`filterForward = false`). Hypothèse : bridge en IPv4 uniquement (preseed
+  # incus.nix, aucun réglage IPv6) ; ICMP echo reste autorisé par `allowPing`
+  # (défaut true) et ICMPv6 par le module nftables.
   # Pourquoi cfg.incusPublicPort (8443) reste ouvert : c'est le port d'écoute
   # de Caddy sur hostLanIp, nécessaire au contrôle `verify` et à l'accès
   # LAN/VPN. Le démon incusd, lui, n'écoute que sur le loopback
@@ -93,12 +114,24 @@ in
   networking.firewall = {
     enable = true;
     allowedTCPPorts = [ 22 80 cfg.vaultPublicPort cfg.incusPublicPort ];
-    trustedInterfaces = [ cfg.network.bridge ];
-    # Désactive le filtrage de chemin inverse strict pour permettre le trafic
-    # provenant de sous-réseaux routés (ex. Tailscale subnet router) dont la
-    # source (100.x.x.x) n'est pas directement joignable via ens18.
-    checkReversePath = false;
+    interfaces.${cfg.network.bridge} = {
+      # DNS (dnsmasq Incus) + DHCP (client → serveur dnsmasq de l'hôte).
+      allowedTCPPorts = [ 53 ];
+      allowedUDPPorts = [ 53 67 ];
+    };
+    # Filtrage de chemin inverse strict (`true` équivaut à "strict" ; le défaut
+    # de nixpkgs 26.11 est "loose"). Aucun routage asymétrique ni Tailscale
+    # n'est configuré dans le dépôt : ne repasser à "loose" que si un routage
+    # asymétrique (VPN/subnet router) est ajouté ; sinon les paquets dont la
+    # source n'est pas joignable via l'interface d'entrée sont abandonnés en
+    # prerouting.
+    checkReversePath = true;
   };
+
+  # Caddy lit /var/lib/incus/server.crt au chargement de sa configuration
+  # (tls_trust_pool) : attendre le service Incus au premier démarrage pour que
+  # le certificat existe déjà.
+  systemd.services.caddy.after = [ "incus.service" ];
 
   # Caddy reverse proxy sur l'hôte : TLS public pour Vaultwarden et Incus,
   # certificat interne pour l'accès LAN par IP. Le port 80 redirige vers HTTPS.
@@ -109,12 +142,22 @@ in
     # $HOME du système est en lecture seule → Caddy échouait à écrire
     # certificats et locks (mkdir /root/.local: read-only file system).
 
-    # Hôte headless sans certutil/NSS ni JAVA_HOME : Caddy échouait à
-    # installer sa racine CA locale dans les magasins de confiance
-    # système (« failed to install root certificate … tee: exit status 1 »
-    # à chaque démarrage). On saute cette installation ; la racine reste
-    # dans le stockage Caddy (pki/authorities/local/root.crt), importable
-    # à la main dans les clients si besoin.
+    # Hôte headless : le magasin de confiance système est immuable sur NixOS
+    # (généré au build/activation depuis security.pki.* ; /etc/ssl pointe vers
+    # le store Nix, aucun magasin inscriptible) et la racine CA locale de Caddy
+    # n'existe qu'au premier démarrage : impossible de l'inscrire dans
+    # security.pki.*. On conserve donc skip_install_trust (sans lui, Caddy
+    # échouait à installer sa racine CA locale à chaque démarrage :
+    # « failed to install root certificate … tee: exit status 1 »).
+    # La racine de la CA interne vit dans le stockage Caddy, sous
+    # /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt
+    # (0600 caddy:caddy, répertoires 0700 ; à lire avec sudo). Elle ne sert
+    # qu'au site IP en `tls internal` ; les sites publics vault./incus. ont
+    # leur certificat ACME DNS-01 Infomaniak, indépendant de cette CA.
+    # Distribution manuelle aux clients (ne jamais copier root.key) :
+    #   sudo cat /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt
+    # puis importer le fichier dans le magasin de confiance du client. Si
+    # /var/lib/caddy est effacé, Caddy régénère la CA : redistribuer root.crt.
 
     # Un site « :443 » sans hôte n'active PAS le HTTPS automatique de
     # Caddy (docs : « Not providing any hostnames or IP addresses in the
@@ -164,13 +207,37 @@ in
         # d'adressage Tailscale 100.64.0.0/10, que « private_ranges » ne
         # couvre pas. `remote_ip` porte sur l'IP source réelle vue par Caddy
         # (pas d'en-tête X-Forwarded-For) : toute autre source reçoit un 403.
-        # Le port 8443 reste ouvert dans le pare-feu hôte pour Caddy ; c'est
-        # ici, et non en amont, que l'accès à l'administration est restreint.
+        # Le sous-réseau du bridge (cfg.network.subnet) appartient à RFC 1918,
+        # donc à `private_ranges` : les ports 22/80/443/8443 restant joignables
+        # depuis incusbr0, un conteneur (ex. vault-01, 10.20.10.20) pourrait
+        # sinon atteindre l'UI Incus. On exclut donc explicitement le bridge
+        # (@bridge → 403 AVANT @admin ; l'ordre des routes est validé par
+        # `caddy adapt`). Le port 8443 reste ouvert dans le pare-feu hôte pour
+        # Caddy ; c'est ici, et non en amont, que l'accès est restreint.
+        @bridge remote_ip ${cfg.network.subnet}
         @admin remote_ip private_ranges 100.64.0.0/10
+        handle @bridge {
+          respond 403
+        }
         handle @admin {
           reverse_proxy https://127.0.0.1:${toString cfg.incusUiPort} {
             transport http {
-              tls_insecure_skip_verify
+              # Vérifie le certificat TLS auto-signé d'Incus au lieu de
+              # l'ignorer. Constaté sur l'hôte (incus-lts 7.0.2, Caddy
+              # 2.11.9) : /var/lib/incus/server.crt est un certificat feuille
+              # auto-signé (CA:FALSE, EKU serverAuth), 0644 root:root dans
+              # /var/lib/incus (0711), lisible par l'utilisateur caddy ; ses
+              # SAN sont les IP 127.0.0.1 et ::1 et le hostname au moment de
+              # la génération (ici « nixos », et non « homelab-01 » : ne pas
+              # mettre le hostname courant). On épingle donc le fichier et
+              # on vérifie sur 127.0.0.1. Caddy lit ce fichier au chargement
+              # de sa configuration : si Incus régénère server.crt
+              # (suppression de /var/lib/incus ou bascule PKI/cluster),
+              # recharger caddy (systemctl reload caddy) ; d'ici là le
+              # backend échoue en 502 (fail-closed). Le fichier doit exister
+              # au démarrage de Caddy (Incus l'écrit dès son premier start).
+              tls_trust_pool file /var/lib/incus/server.crt
+              tls_server_name 127.0.0.1
             }
           }
         }

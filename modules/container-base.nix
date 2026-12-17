@@ -1,5 +1,7 @@
 # Socle commun des conteneurs Incus NixLab : utilisateur admin par clé SSH,
-# sudo sans mot de passe (lab), Nix avec flakes, paquets de base.
+# sudo sans mot de passe limité à admin, Nix avec flakes, paquets de base.
+# L'accès SSH root direct est désactivé : administration via admin + sudo, ou
+# `incus exec` depuis l'hôte.
 # Les adresses IP statiques sont fixées par les configs spécifiques (containers/*).
 { config, lib, pkgs, ... }:
 
@@ -29,20 +31,31 @@ in
   # et redémarrage propres (vérifié empiriquement agent à l'arrêt).
 
   # --- Utilisateur administrateur (SSH clé uniquement, sudo NOPASSWD) ---
+  # Aucune clé SSH n'est installée pour root : voir PermitRootLogin ci-dessous.
   users.users.${cfg.adminUser} = {
     isNormalUser = true;
     extraGroups = [ "wheel" ];
     openssh.authorizedKeys.keys = sshPublicKeys;
   };
 
-  users.users.root.openssh.authorizedKeys.keys = sshPublicKeys;
-
-  security.sudo.extraConfig = "%wheel ALL=(ALL:ALL) NOPASSWD: ALL";
+  # admin n'a pas de mot de passe (SSH par clé uniquement) : sudo doit donc
+  # s'exécuter sans mot de passe pour administrer le conteneur. Le NOPASSWD
+  # est restreint à l'utilisateur admin (seul membre de wheel) ; quiconque
+  # obtient sa clé SSH obtient de fait root. Risque accepté faute de secret
+  # local à demander ; il est encadré par la suppression de l'accès SSH root
+  # direct et, pour vault-01, par le pare-feu limité à la source de l'hôte.
+  security.sudo.extraConfig = "${cfg.adminUser} ALL=(ALL:ALL) NOPASSWD: ALL";
 
   services.openssh = {
     enable = true;
-    settings.PasswordAuthentication = lib.mkDefault false;
-    settings.KbdInteractiveAuthentication = false;
+    settings = {
+      PasswordAuthentication = lib.mkDefault false;
+      KbdInteractiveAuthentication = false;
+      # Plus de connexion SSH root directe : l'administration passe par admin
+      # (clé SSH) + sudo, ou par `incus exec` depuis l'hôte. mkDefault autorise
+      # une surcharge locale non versionnée en cas de besoin de secours.
+      PermitRootLogin = lib.mkDefault "no";
+    };
   };
 
   nix.settings = {

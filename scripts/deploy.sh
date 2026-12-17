@@ -221,7 +221,17 @@ step_configs() {
     if ! ssh-keygen -F "[$ip]:$NIXLAB_CONTAINER_SSH_PORT" >/dev/null 2>&1; then
       ssh-keyscan -p "$NIXLAB_CONTAINER_SSH_PORT" -H "$ip" >> "$HOME/.ssh/known_hosts" 2>/dev/null || true
     fi
-    nix copy --to "ssh://root@$ip" "$toplevel"
+    # Copie via l'utilisateur admin (ADMIN_USER, dérivé de nixlab.adminUser) :
+    # l'accès SSH root est retiré des conteneurs, admin garde ses clés et
+    # figure dans trusted-users. NIX_SSHOPTS fournit la clé et le port.
+    nix copy --to "ssh://${ADMIN_USER}@$ip" "$toplevel"
+
+    # Enregistre le toplevel comme nouvelle génération NixOS du profil du
+    # conteneur (nixos-rebuild n'est pas utilisé ici) : cleanup.sh conserve
+    # toujours la génération courante et la précédente pour le rollback.
+    incus exec "$inst" -- env \
+      PATH="$(dirname "$(command -v nix)"):$PATH" \
+      nix-env --profile /nix/var/nix/profiles/system --set "$toplevel"
 
     log "bascule de $inst vers la nouvelle configuration…"
     # NIXOS_NO_CHECK évite les contrôles de version inutiles en conteneur.
@@ -285,12 +295,29 @@ step_verify() {
   log "services dans les instances :"
   for inst in "$VAULT_INSTANCE"; do
     printf '%s\n' "--- $inst ---"
-    incus exec "$inst" -- systemctl is-system-running 2>/dev/null || true
-    incus exec "$inst" -- systemctl is-active vaultwarden 2>/dev/null || true
+    # is-system-running renvoie un code non nul si l'état n'est pas « running »
+    # (degraded, starting…) : capturer la sortie ET le code sans laisser set -e
+    # interrompre le script, puis exiger explicitement « running ».
+    local system_state=""
+    if ! system_state="$(incus exec "$inst" -- systemctl is-system-running 2>/dev/null)"; then
+      : # état non « running » (degraded, starting…) ou incus exec en échec
+    fi
+    system_state="${system_state:-inconnu}"
+    log "état systemd de $inst : $system_state"
+    [ "$system_state" = "running" ] \
+      || die "état systemd de $inst non satisfaisant : « $system_state » (attendu : running) — voir « incus exec $inst -- systemctl --failed »"
+
+    if ! incus exec "$inst" -- systemctl is-active --quiet vaultwarden; then
+      die "service vaultwarden inactif dans $inst — voir « incus exec $inst -- systemctl status vaultwarden »"
+    fi
+    log "OK : vaultwarden actif dans $inst"
   done
 
   log "service Caddy sur l'hôte :"
-  systemctl is-active caddy 2>/dev/null || true
+  if ! systemctl is-active --quiet caddy; then
+    die "service caddy inactif sur l hôte — voir « systemctl status caddy » et « journalctl -u caddy »"
+  fi
+  log "OK : caddy actif sur l hôte"
 
   # --- Sauvegardes : contrôles bloquants (minuteries, échecs, fraîcheur) ---
   log "sauvegardes Vaultwarden : contrôles bloquants (minuteries + fraîcheur)…"
@@ -378,27 +405,43 @@ step_verify() {
     && log "Vaultwarden OK ($vault_ip)" \
     || die "Vaultwarden inaccessible sur $vault_ip:$VAULTWARDEN_PORT"
 
-  # Caddy sur l'hôte expose Vaultwarden en HTTPS sur le port 443
-  # (certificat auto-signé → -k pour ignorer la vérification).
+  # Caddy sur l'hôte expose Vaultwarden en HTTPS. Les URLs publiques
+  # ($VAULT_PUBLIC_URL, $INCUS_PUBLIC_URL) portent des domaines publics
+  # (vault.<domaine>, incus.<domaine>) servis par des certificats publics
+  # obtenus par challenge DNS-01 Infomaniak → curl valide normalement la
+  # chaîne et le nom d'hôte : PAS de -k (un certificat invalide ou expiré
+  # doit faire échouer verify).
   # VAULT_PUBLIC_URL : URL publique de Vaultwarden (vault.<domaine>:<port>,
   # dérivée du flake par lab.env) — la vérification suit les valeurs centrales,
   # pas une IP ou un port recopié.
-  log "curl $VAULT_PUBLIC_URL/ via Caddy hôte (attendu : 200)…"
-  curl -kfsS --max-time 10 "$VAULT_PUBLIC_URL/" >/dev/null \
-    && log "Caddy OK ($VAULT_PUBLIC_URL)" \
-    || die "Caddy inaccessible sur $VAULT_PUBLIC_URL"
+  log "curl $VAULT_PUBLIC_URL/ via Caddy hôte (attendu : 200, TLS public validé)…"
+  curl -fsS --max-time 10 "$VAULT_PUBLIC_URL/" >/dev/null \
+    && log "Caddy OK ($VAULT_PUBLIC_URL, TLS validé)" \
+    || die "Caddy inaccessible ou certificat TLS public invalide sur $VAULT_PUBLIC_URL"
 
-  # Interface Incus derrière Caddy (incus.<domaine>:<port public>).
-  log "curl $INCUS_PUBLIC_URL/ via Caddy hôte (attendu : 200)…"
-  curl -kfsS --max-time 10 "$INCUS_PUBLIC_URL/" >/dev/null \
-    && log "Caddy OK ($INCUS_PUBLIC_URL)" \
-    || die "Caddy inaccessible sur $INCUS_PUBLIC_URL"
+  # Interface Incus derrière Caddy (incus.<domaine>:<port public>), même
+  # certificat public DNS-01 : pas de -k ici non plus.
+  log "curl $INCUS_PUBLIC_URL/ via Caddy hôte (attendu : 200, TLS public validé)…"
+  curl -fsS --max-time 10 "$INCUS_PUBLIC_URL/" >/dev/null \
+    && log "Caddy OK ($INCUS_PUBLIC_URL, TLS validé)" \
+    || die "Caddy inaccessible ou certificat TLS public invalide sur $INCUS_PUBLIC_URL"
 
-  # Le port 80 redirige désormais vers HTTPS (301).
-  log "vérif redirection HTTP→HTTPS sur $HOST_LAN_IP:80…"
-  curl -sS --max-time 10 -o /dev/null -w "%{http_code}" "http://$HOST_LAN_IP/" | grep -q 301 \
-    && log "OK : redirection 301 HTTP→HTTPS" \
-    || log "WARN : pas de redirection 301 détectée"
+  # L'accès LAN par IP (site Caddy « tls internal ») n'est pas contrôlé ici :
+  # le vérifier exigerait le chemin prouvé de la racine de la CA interne
+  # (--cacert), non disponible dans ce dépôt. Ne pas réintroduire -k.
+
+  # Le port 80 doit rediriger vers HTTPS : code 301 obligatoire. Le code est
+  # capturé dans une variable (sans pipeline grep -q : sous pipefail, grep -q
+  # peut fermer le tube avant la fin de curl → SIGPIPE et faux échec), puis
+  # comparé explicitement.
+  log "vérif redirection HTTP→HTTPS sur $HOST_LAN_IP:80 (301 obligatoire)…"
+  local redirect_code=""
+  if ! redirect_code="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "http://$HOST_LAN_IP/")"; then
+    die "redirection HTTP→HTTPS : requête http://$HOST_LAN_IP/ impossible — voir « systemctl status caddy »"
+  fi
+  [ "$redirect_code" = "301" ] \
+    || die "redirection HTTP→HTTPS absente sur http://$HOST_LAN_IP/ : code HTTP ${redirect_code:-inconnu} (301 attendu)"
+  log "OK : redirection 301 HTTP→HTTPS"
 
   # NÉGATIF : le port 8222 ne doit PAS être exposé sur l hôte.
   log "vérif négative : $HOST_LAN_IP:8222 doit être refusé…"

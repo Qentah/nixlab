@@ -27,8 +27,10 @@ in
       # IP_HEADER doit correspondre à un en-tête réellement envoyé par le proxy,
       # sinon Vaultwarden journalise « IP_HEADER config seems to be invalid ».
       IP_HEADER = "X-Forwarded-For";
-      # Caddy (hôte) est le seul proxy de confiance vu depuis l'instance.
-      TRUSTED_PROXIES = "127.0.0.1,10.20.10.1,10.20.10.0/24";
+      # Caddy (hôte) est le seul proxy de confiance vu depuis l'instance : sa
+      # source réelle sur le bridge est la passerelle nixlab.network.gateway.
+      # Ne pas faire confiance à tout le /24 ni à 127.0.0.1 (aucun proxy local).
+      TRUSTED_PROXIES = "${cfg.network.gateway}";
       # Pas de SMTP dans le lab : invitations par l'UI admin uniquement.
       SMTP_HOST = null;
       ROCKET_LOG = "warn";
@@ -48,11 +50,27 @@ in
     "f /etc/nixlab/vaultwarden.env 0600 root root -"
   ];
 
-  # Firewall : autoriser SSH (22) et Vaultwarden (8222) depuis le pont Incus.
-  # Le port 8222 n'est pas exposé sur le LAN externe (pas de DNAT hôte),
-  # mais doit être joignable par Caddy (qui tourne sur l'hôte, Via le bridge
-  # Incus — nixlab.network.vaultIp) et par l'hôte pour les tests.
-  networking.firewall.allowedTCPPorts = [ 22 cfg.vaultwardenPort ];
+  # Pare-feu : SSH (22) et Vaultwarden (8222) ne sont joignables que depuis
+  # l'hôte, adresse source réelle de Caddy, de `nix copy` et des contrôles
+  # `verify` sur le bridge (nixlab.network.gateway). Le port 8222 n'est pas
+  # exposé sur le LAN externe (aucun DNAT hôte) ; aucun autre conteneur du
+  # bridge ne peut atteindre ces ports. Le trafic sortant (DNS vers la
+  # passerelle, DHCP) n'est pas filtré ; les réponses sont acceptées par
+  # conntrack.
+  #
+  # `extraInputRules` (types.lines) n'existe que pour le backend nftables et
+  # est ajouté à la chaîne input-allow. Les ports ne doivent PAS figurer dans
+  # `allowedTCPPorts` : ils y seraient acceptés pour toutes les sources avant
+  # ces règles. Le module OpenSSH ajoute 22 à `allowedTCPPorts` par défaut,
+  # d'où `openFirewall = false`.
+  networking.nftables.enable = true;
+  services.openssh.openFirewall = false;
+  networking.firewall = {
+    allowedTCPPorts = [ ];
+    extraInputRules = ''
+      ip saddr ${cfg.network.gateway} tcp dport { 22, ${toString cfg.vaultwardenPort} } accept
+    '';
+  };
   networking.useDHCP = false;
   networking.useNetworkd = true;
   # resolved (tiré par systemd-networkd) gère /etc/resolv.conf ; impossible de
