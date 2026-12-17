@@ -272,7 +272,7 @@ flake.lock                         Épinglage nixpkgs (suivi Git)
 modules/common.nix                 Options nixlab.* partagées (source de vérité)
 modules/container-base.nix         Socle NixOS des conteneurs
 hosts/homelab-01/configuration.nix Composition système de l'hôte (admin, Caddy, pare-feu)
-hosts/homelab-01/hardware-configuration.nix  Généré — ne pas modifier à la main
+- `hosts/homelab-01/hardware-configuration.nix`  Généré sur l'hôte par `nixos-generate-config` → `/etc/nixos/hardware-configuration.nix`, importé par chemin absolu dans `configuration.nix`. **Jamais commité** (UUID disque spécifique à la machine). Régénéré automatiquement par `bootstrap-host.sh` et `deploy.sh host`.
 hosts/homelab-01/networking.nix    Réseau LAN hôte : NetworkManager en DHCP intégral, aucune IP/passerelle/DNS statique
 hosts/homelab-01/incus.nix         Daemon, preseed (bridge, pool, profil), écoute loopback
 hosts/homelab-01/backup.nix        Sauvegardes : timers systemd (snapshot horaire + export full quotidien) et CLI nixlab-vault-backup
