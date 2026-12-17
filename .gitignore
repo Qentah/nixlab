@@ -21,3 +21,6 @@ secrets/*.conf
 
 # Local docs
 docs/
+
+# État local de l'outil (sessions, rollback)
+.dsh/
