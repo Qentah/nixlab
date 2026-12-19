@@ -23,6 +23,10 @@ LOG_PREFIX="deploy:${STEP}"
 # Helpers partagés (log, die, require_cmd, instance_ready, wait_instance,
 # incus_instance_ip…) : scripts/lib.sh.
 . "${_SCRIPTS_DIR}/lib.sh"
+# Sondes partagées (services, exposition Incus, endpoints/TLS, capacité,
+# sauvegardes) : scripts/health.sh. Le même code sert à `verify` et au paquet
+# `nixlab-health` (minuterie périodique).
+. "${_SCRIPTS_DIR}/health.sh"
 
 # ============================================================================
 # Tailscale optionnel (client simple). La clé d'authentification est un secret
@@ -413,184 +417,38 @@ step_secrets() {
 
 # ============================================================================
 step_verify() {
-  require_cmd curl
-  require_cmd jq
-
+  health_require_tools
+  # Sérialise les sondes avec nixlab-health (léger/approfondi) et protège
+  # health-state.env de toute écriture concurrente. verify attend jusqu'à
+  # NIXLAB_HEALTH_VERIFY_LOCK_WAIT (30 s par défaut) puis échoue clairement.
+  if ! health_lock_acquire "$NIXLAB_HEALTH_VERIFY_LOCK_WAIT"; then
+    die "un autre contrôle de santé est en cours (verrou $NIXLAB_HEALTH_LOCK_FILE occupé après ${NIXLAB_HEALTH_VERIFY_LOCK_WAIT}s) — réessayer à sa fin (journalctl -u nixlab-health -u nixlab-health-deep)"
+  fi
   log "état des instances :"
   incus list
 
-  log "services dans les instances :"
-  for inst in "$VAULT_INSTANCE"; do
-    printf '%s\n' "--- $inst ---"
-    # is-system-running renvoie un code non nul si l'état n'est pas « running »
-    # (degraded, starting…) : capturer la sortie ET le code sans laisser set -e
-    # interrompre le script, puis exiger explicitement « running ».
-    local system_state=""
-    if ! system_state="$(incus exec "$inst" -- systemctl is-system-running 2>/dev/null)"; then
-      : # état non « running » (degraded, starting…) ou incus exec en échec
-    fi
-    system_state="${system_state:-inconnu}"
-    log "état systemd de $inst : $system_state"
-    [ "$system_state" = "running" ] \
-      || die "état systemd de $inst non satisfaisant : « $system_state » (attendu : running) — voir « incus exec $inst -- systemctl --failed »"
-
-    if ! incus exec "$inst" -- systemctl is-active --quiet vaultwarden; then
-      die "service vaultwarden inactif dans $inst — voir « incus exec $inst -- systemctl status vaultwarden »"
-    fi
-    log "OK : vaultwarden actif dans $inst"
-  done
-
-  log "service Caddy sur l'hôte :"
-  if ! systemctl is-active --quiet caddy; then
-    die "service caddy inactif sur l hôte — voir « systemctl status caddy » et « journalctl -u caddy »"
-  fi
-  log "OK : caddy actif sur l hôte"
-
-  # --- Tailscale optionnel : bloquant uniquement si une clé est installée ---
+  # Services (instance, Vaultwarden, Caddy, Tailscale si configuré).
+  health_check_services
+  # Tailscale optionnel : l'adresse IPv4 souhaitée n'est pas imposable depuis
+  # l'hôte ; on avertit si elle diffère (le contrôle de connexion est bloquant
+  # dans health_check_services dès qu'une clé est installée).
   if sudo test -s "$TAILSCALE_AUTHKEY_FILE"; then
-    log "Tailscale configuré : contrôle du client…"
-    systemctl is-active --quiet tailscaled \
-      || die "service tailscaled inactif alors que $TAILSCALE_AUTHKEY_FILE est installé"
-    local tailscale_json tailscale_state=""
-    tailscale_json="$(sudo tailscale status --json --peers=false 2>/dev/null || true)"
-    tailscale_state="$(printf '%s\n' "$tailscale_json" | jq -r '.BackendState // empty' 2>/dev/null || true)"
-    [ "$tailscale_state" = "Running" ] \
-      || die "Tailscale non connecté (BackendState=${tailscale_state:-inconnu}) — voir « journalctl -u tailscaled-autoconnect -u tailscaled » puis relancer « ./scripts/deploy.sh tailscale »"
-    log "OK : Tailscale connecté (BackendState=Running)"
     warn_if_tailscale_ipv4_differs
   fi
 
-  # --- Sauvegardes : contrôles bloquants (minuteries, échecs, fraîcheur) ---
-  log "sauvegardes Vaultwarden : contrôles bloquants (minuteries + fraîcheur)…"
-  for unit in nixlab-vault-snapshot.timer nixlab-vault-export.timer; do
-    systemctl is-active --quiet "$unit" \
-      || die "minuterie de sauvegarde inactive : $unit"
-  done
-  for unit in nixlab-vault-snapshot.service nixlab-vault-export.service; do
-    if systemctl is-failed --quiet "$unit"; then
-      die "dernière exécution en échec : $unit (journalctl -u $unit)"
-    fi
-  done
-
-  # Fraîcheur lue dans l'état non secret écrit atomiquement par backup.sh
-  # (/var/lib/nixlab/backup-state.env, 0644). Absence = premier passage encore
-  # à venir (avertissement) ; clé présente et périmée = échec bloquant.
-  local backup_state_file="/var/lib/nixlab/backup-state.env"
-  local backup_conf_file="/etc/nixlab/backup.conf"
-  local backup_state_ok=0 now epoch age targets_checked
-  local line target_name state_key
-  now="$(date +%s)"
-  backup_state_value() { # backup_state_value <fichier> <clé>
-    awk -F= -v k="$2" '$1 == k { print $2; exit }' "$1" 2>/dev/null || true
-  }
-  if [ -r "$backup_state_file" ] && grep -q . "$backup_state_file" 2>/dev/null; then
-    backup_state_ok=1
-    epoch="$(backup_state_value "$backup_state_file" LAST_SNAPSHOT_EPOCH)"
-    if [ -n "$epoch" ]; then
-      age=$((now - epoch))
-      [ "$age" -le "$MAX_SNAPSHOT_AGE" ] \
-        || die "dernier snapshot local trop ancien (${age}s > ${MAX_SNAPSHOT_AGE}s) : vérifier nixlab-vault-snapshot.timer"
-      log "OK : dernier snapshot local enregistré il y a ${age}s"
-    else
-      log_warn "aucun snapshot local enregistré (premier tick horaire à venir)"
-    fi
-  else
-    log_warn "état de sauvegarde absent ($backup_state_file) : premier passage à venir"
-  fi
-
-  # Cibles actives : blocs [nom] non commentés du fichier fusionné (les blocs
-  # commentés sont ignorés). Le nom pilote LAST_EXPORT_<NOM>_EPOCH.
-  targets_checked=0
-  if [ -r "$backup_conf_file" ]; then
-    while IFS= read -r line || [ -n "$line" ]; do
-      line="${line%$'\r'}"
-      line="${line#"${line%%[![:space:]]*}"}"
-      line="${line%"${line##*[![:space:]]}"}"
-      case "$line" in
-        ''|'#'*) continue ;;
-        \[*\]) ;;
-        *) continue ;;
-      esac
-      target_name="${line#[}"
-      target_name="${target_name%]}"
-      targets_checked=$((targets_checked + 1))
-      state_key="$(printf '%s' "$target_name" | tr '[:lower:]-' '[:upper:]_')"
-      epoch=""
-      if [ "$backup_state_ok" -eq 1 ]; then
-        epoch="$(backup_state_value "$backup_state_file" "LAST_EXPORT_${state_key}_EPOCH")"
-      fi
-      if [ -n "$epoch" ]; then
-        age=$((now - epoch))
-        [ "$age" -le "$MAX_ARCHIVE_AGE" ] \
-          || die "dernière archive $target_name trop ancienne (${age}s > ${MAX_ARCHIVE_AGE}s) : vérifier nixlab-vault-export.timer"
-        log "OK : dernière archive $target_name enregistrée il y a ${age}s"
-      else
-        log_warn "aucune archive $target_name enregistrée (premier export quotidien à venir)"
-      fi
-    done < "$backup_conf_file"
-  fi
-  if [ "$targets_checked" -eq 0 ]; then
-    log_warn "aucune cible hors site configurée dans $backup_conf_file (sauvegardes distantes non configurées)"
-  fi
+  # Exposition Incus : incusd limité au loopback + refus 403 depuis le bridge.
+  health_check_incus_exposure
+  # Endpoints locaux/publics (TLS validé), sonde /alive, redirection 301 et
+  # destination, test négatif :8222, expiration des certificats publics.
+  health_check_endpoints
+  # Capacité du système de fichiers hôte et du pool Incus (seuils nixlab.health).
+  health_check_capacity
+  # Minuteries, fraîcheur et absence prolongée des sauvegardes (grâce persistée).
+  health_check_backup_freshness
+  health_lock_release
 
   log "snapshots locaux (informations) :"
   incus storage volume snapshot list "$POOL" "$VOLUME_NAME" 2>/dev/null || true
-
-  # Vérifie que l'adresse réellement attribuée correspond à l'adresse statique du flake.
-  local vault_ip
-  vault_ip="$(require_instance_ip "$VAULT_INSTANCE")"
-  [ "$vault_ip" = "$VAULT_IP" ] || die "$VAULT_INSTANCE utilise $vault_ip au lieu de l'adresse configurée $VAULT_IP"
-
-  log "curl http://$vault_ip:$VAULTWARDEN_PORT/ (attendu : 200)…"
-  curl -fsS --max-time 10 "http://$vault_ip:$VAULTWARDEN_PORT/" >/dev/null \
-    && log "Vaultwarden OK ($vault_ip)" \
-    || die "Vaultwarden inaccessible sur $vault_ip:$VAULTWARDEN_PORT"
-
-  # Caddy sur l'hôte expose Vaultwarden en HTTPS. Les URLs publiques
-  # ($VAULT_PUBLIC_URL, $INCUS_PUBLIC_URL) portent des domaines publics
-  # (vault.<domaine>, incus.<domaine>) servis par des certificats publics
-  # obtenus par challenge DNS-01 Infomaniak → curl valide normalement la
-  # chaîne et le nom d'hôte : PAS de -k (un certificat invalide ou expiré
-  # doit faire échouer verify).
-  # VAULT_PUBLIC_URL : URL publique de Vaultwarden (vault.<domaine>:<port>,
-  # dérivée du flake par lab.env) — la vérification suit les valeurs centrales,
-  # pas une IP ou un port recopié.
-  log "curl $VAULT_PUBLIC_URL/ via Caddy hôte (attendu : 200, TLS public validé)…"
-  curl -fsS --max-time 10 "$VAULT_PUBLIC_URL/" >/dev/null \
-    && log "Caddy OK ($VAULT_PUBLIC_URL, TLS validé)" \
-    || die "Caddy inaccessible ou certificat TLS public invalide sur $VAULT_PUBLIC_URL"
-
-  # Interface Incus derrière Caddy (incus.<domaine>:<port public>), même
-  # certificat public DNS-01 : pas de -k ici non plus.
-  log "curl $INCUS_PUBLIC_URL/ via Caddy hôte (attendu : 200, TLS public validé)…"
-  curl -fsS --max-time 10 "$INCUS_PUBLIC_URL/" >/dev/null \
-    && log "Caddy OK ($INCUS_PUBLIC_URL, TLS validé)" \
-    || die "Caddy inaccessible ou certificat TLS public invalide sur $INCUS_PUBLIC_URL"
-
-  # L'accès LAN par IP (site Caddy « tls internal ») n'est pas contrôlé ici :
-  # le vérifier exigerait le chemin prouvé de la racine de la CA interne
-  # (--cacert), non disponible dans ce dépôt. Ne pas réintroduire -k.
-
-  # Le port 80 doit rediriger vers HTTPS : code 301 obligatoire. Le code est
-  # capturé dans une variable (sans pipeline grep -q : sous pipefail, grep -q
-  # peut fermer le tube avant la fin de curl → SIGPIPE et faux échec), puis
-  # comparé explicitement.
-  log "vérif redirection HTTP→HTTPS sur $HOST_LAN_IP:80 (301 obligatoire)…"
-  local redirect_code=""
-  if ! redirect_code="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "http://$HOST_LAN_IP/")"; then
-    die "redirection HTTP→HTTPS : requête http://$HOST_LAN_IP/ impossible — voir « systemctl status caddy »"
-  fi
-  [ "$redirect_code" = "301" ] \
-    || die "redirection HTTP→HTTPS absente sur http://$HOST_LAN_IP/ : code HTTP ${redirect_code:-inconnu} (301 attendu)"
-  log "OK : redirection 301 HTTP→HTTPS"
-
-  # NÉGATIF : le port 8222 ne doit PAS être exposé sur l hôte.
-  log "vérif négative : $HOST_LAN_IP:8222 doit être refusé…"
-  if curl -fsS --max-time 5 "http://$HOST_LAN_IP:$VAULTWARDEN_PORT/" >/dev/null 2>&1; then
-    die "FAILLE : le port $VAULTWARDEN_PORT est exposé sur l hôte !"
-  else
-    log "OK : port $VAULTWARDEN_PORT non exposé sur l hôte"
-  fi
 
   log "vérification terminée."
 }

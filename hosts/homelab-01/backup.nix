@@ -81,7 +81,7 @@ in
     "f /etc/nixlab/backup.conf 0640 root wheel -"
     # Clé PUBLIQUE SSH de l'opérateur (destinataire age), provisionnée hors dépôt.
     "f /etc/nixlab/age-recipient.pub 0644 root root -"
-    # État non secret des derniers succès (lu par deploy.sh verify).
+    # État non secret des derniers succès (lu par deploy.sh verify et nixlab-health).
     "d /var/lib/nixlab 0755 root root -"
     "f /var/lib/nixlab/backup-state.env 0644 root root -"
   ];

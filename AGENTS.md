@@ -25,7 +25,8 @@
 | Fins de ligne | LF partout, anciens et nouveaux fichiers (attention aux `\r` Windows : normalisation type `bootstrap-host.sh`/`setup.ps1`) |
 | Image de base | alias Incus `nixlab-nixos` (tarball NixOS, `system.build.tarball`) |
 | Stockage | pool Incus Btrfs `nixlab-btrfs` (8 GiB), volume `nixlab-vaultwarden` → `/var/lib/vaultwarden` |
-| Sauvegardes | snapshot froid horaire local (168 max, 7 j) ; export full quotidien chiffré `age` vers les cibles actives de `/etc/nixlab/backup.conf` ; CLI `nixlab-vault-backup` ; `verify` bloquant (état, services, TLS public, 301, négatif 8222, timers/fraîcheur) ; détail §4, §8 |
+| Sauvegardes | snapshot froid horaire local (168 max, 7 j) ; export full quotidien chiffré `age` vers les cibles actives de `/etc/nixlab/backup.conf` ; CLI `nixlab-vault-backup` (`check-remote` : présence de la dernière archive + `.sha256`) ; `verify` bloquant (état, services, TLS public, 301 + destination, négatif 8222, timers/fraîcheur, absence prolongée après grâce) ; détail §4, §8 |
+| Santé / exploitation | `nixlab-health` (paquet hôte + CLI) : contrôle léger toutes les 15 min (`nixlab-health.timer`, sondes partagées avec `verify` : services, exposition Incus loopback + refus 403 bridge, `/alive`, TLS/expiration, capacité, sauvegardes) ; contrôle approfondi hebdomadaire (`nixlab-health-deep.timer`, `--deep` : drill SQLite + présence des archives distantes) ; état de grâce non secret `/var/lib/nixlab/health-state.env` ; sérialisation par verrou `flock` exclusif `/var/lib/nixlab/health.lock` (légers, approfondis, manuels et `verify`) ; détail §4, §8 |
 | Tailscale | optionnel, non interactif : client simple sans subnet router ni exit node, nom Tailscale/MagicDNS `nixlab`, Tailscale SSH activé (`--ssh`, ACL du tailnet requise), clé `/etc/nixlab/tailscale.authkey` (0600, hors dépôt) ; `secrets/tailscale.authkey` au setup ou `deploy.sh tailscale` plus tard ; sans clé, démon non connecté sans impact ; IPv4 souhaitée `100.64.2.254` non imposable par l'hôte (console Tailscale / IP pool beta), avertissement si différente |
 | Admin | `admin`, seul compte SSH (clés uniquement ; root SSH désactivé) ; hôte : mot de passe pour `sudo` et console Proxmox/ttyS0 ; conteneurs : sudo NOPASSWD limité à `admin` (`%wheel` avec mot de passe) |
 | Déploiement | `./scripts/deploy.sh <étape>` — étapes : `host image instances secrets configs tailscale verify all` ; `configs` = nouvelle génération `vault-01` ; `host` inclut Tailscale s'il est configuré |
@@ -157,7 +158,11 @@ Poste opérateur (Windows)
   `tls internal` et la CA locale Caddy (racine
   `/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt`, 0600
   caddy, lecture `sudo`, distribution manuelle, ne jamais copier `root.key` ;
-  `skip_install_trust` conservé) ; site IP non contrôlé par `verify`. Backend
+  `skip_install_trust` conservé) ; site IP non contrôlé par `verify`. Les
+  certificats publics sont contrôlés à chaque sonde (validité de chaîne et de
+  date par `curl` sans `-k`, puis expiration à moins de `nixlab.health.tlsWarnDays`
+  par `openssl` : avertissement non bloquant dans `verify`, compté pour le code
+  de retour de `nixlab-health`). Backend
   Incus **épinglé** : `tls_trust_pool file /var/lib/incus/server.crt` +
   `tls_server_name 127.0.0.1` (remplace `tls_insecure_skip_verify`),
   `systemd.services.caddy.after = [ "incus.service" ]` ; si Incus régénère
@@ -245,6 +250,78 @@ Poste opérateur (Windows)
   minutes ; RTO perte d'hôte ≈ reconstruction dépôt + restauration archive
   (cible ~1–2 h, à mesurer lors du drill).
 
+### Santé et contrôles périodiques
+
+- **Sondes partagées** : `scripts/health.sh` définit les contrôles utilisés à la
+  fois par `deploy.sh verify` (validation au déploiement / après changement) et
+  par le paquet `nixlab-health` (`hosts/homelab-01/health.nix`, CLI installée
+  dans `environment.systemPackages`, constantes `cfg.*` injectées par le wrapper,
+  sans `nix eval` au runtime). Aucune valeur de seuil n'est recopiée dans les
+  scripts : elles viennent de `nixlab.health.*`.
+- **Contrôle léger** (`nixlab-health`, `nixlab-health.timer` toutes les 15 min
+  par défaut, `nixlab.health.schedule` = `*:0/15`, sans
+  rattrapage au boot) : état systemd de `vault-01` = `running`, `vaultwarden` et
+  `caddy` actifs, Tailscale s'il est configuré ; `incusd` n'écoute que sur le
+  loopback (`ss -ltnp`, sockets du seul processus `incusd`, Caddy partage le
+  port 8443 sur `hostLanIp`) et l'UI Incus renvoie `403` depuis `vault-01`
+  (test réel dans le conteneur, `curl --resolve`, TLS public validé) ; Vaultwarden
+  répond en direct et via Caddy sur `/` et sur la sonde applicative `/alive`
+  (qui exerce la base SQLite), UI Incus `200` via Caddy (TLS validé sans `-k`),
+  redirection `301` de `http://HOST_LAN_IP/` avec destination conforme à l'URL
+  HTTPS publique de Vaultwarden, négatif `HOST_LAN_IP:8222` refusé, certificats
+  publics contrôlés en expiration ; capacité du système de fichiers hôte (`/`)
+  et du pool `/var/lib/incus/storage-pools/<pool>` (`df`, seuils
+  `diskWarnPercent`/`diskCriticalPercent`) ; sauvegardes (minuteries actives,
+  services non en échec, fraîcheur snapshot/cibles, absence prolongée).
+- **Sérialisation (verrou `flock`)** : un verrou exclusif unique est pris sur
+  `/var/lib/nixlab/health.lock` (fichier vide 0644 root:root créé par tmpfiles,
+  jamais remplacé, fd ouvert en lecture seule — `flock(2)` Linux accepte le
+  verrou exclusif ; `admin` le lit sans sudo). Il est partagé par
+  `nixlab-health` (léger, `--deep`, manuel) et `deploy.sh verify`. Une
+  invocation de `nixlab-health` qui trouve le verrou déjà tenu (timer léger
+  pendant un `--deep`, deux manuels, contrôle pendant `verify`) est **ignorée
+  sans échec** (code 0, message journalisé) : le contrôle en cours fait déjà
+  autorité. `deploy.sh verify` tente d'abord le verrou sans attendre, puis
+  attend jusqu'à `NIXLAB_HEALTH_VERIFY_LOCK_WAIT` secondes (30 par défaut) ;
+  s'il reste tenu il échoue avec un message explicite plutôt que de sonder en
+  parallèle. Toute mutation de `health-state.env` a lieu sous ce verrou (qui
+  couvre aussi la libération par fin de processus ou `health_lock_release`) ;
+  l'écriture atomique tmp+`mv` reste la protection contre une coupure. Le
+  créneau 03:37 n'est plus la garantie de non-collision : il reste une marge
+  après l'export de 02:15, le verrou assure la sérialisation réelle.
+- **Grâce « jamais sauvegardé »** : une sauvegarde jamais observée avec succès
+  (snapshot local, cible active, ou aucune cible déclarée) n'est plus un simple
+  avertissement permanent. `scripts/health.sh` mémorise la première observation
+  d'absence dans `/var/lib/nixlab/health-state.env` (0644 root:root, non secret,
+  création tmpfiles, écriture atomique). Tant que l'âge de l'absence reste
+  ≤ au seuil correspondant (`maxSnapshotAgeSeconds` pour le snapshot,
+  `maxArchiveAgeSeconds` pour une cible ou l'absence de cible), la sonde
+  l'indique sans bloquer ; au-delà, elle échoue (`die`) tant qu'aucun succès
+  n'est enregistré. Une clé réussie efface le marqueur correspondant.
+- **Contrôle approfondi hebdomadaire** (`nixlab-health --deep`,
+  `nixlab-health-deep.timer`, défaut dimanche 03:37 heure locale, `Persistent`,
+  après l'export de 02:15 et hors ticks légers) : exécute d'abord le contrôle léger, puis
+  `nixlab-vault-backup drill` (export non destructif du dernier snapshot,
+  `PRAGMA integrity_check` SQLite) et `nixlab-vault-backup check-remote`
+  (présence et format de la dernière archive enregistrée + de son `.sha256`
+  sur chaque cible ; **aucun téléchargement** de l'archive, donc ne prouve pas
+  l'intégrité du contenu distant ni ne remplace un `restore-archive` avec la
+  clé privée de l'opérateur).
+- **Codes de retour** : `nixlab-health` renvoie 0 (OK), 1 (échec bloquant via
+  `die`) ou 2 (avertissements : seuil disque d'avertissement, certificat
+  proche de l'expiration) ; 0 aussi si le verrou est déjà tenu (contrôle
+  ignoré volontairement) ; systemd marque le service en échec pour 1 comme
+  pour 2, le journal donne le détail (`journalctl -u nixlab-health` ou
+  `-u nixlab-health-deep`). `deploy.sh verify` partage les mêmes sondes et
+  reste bloquant sur les échecs ; les avertissements n'y échouent pas le
+  déploiement. Les unités ne sont pas activées par `deploy.sh host` au-delà de
+  ce que fait `nixos-rebuild switch` (timers `wantedBy = timers.target`).
+- **Limites connues** : le site IP par CA interne (`tls internal`) n'est
+  toujours pas contrôlé ; la joignabilité depuis l'extérieur réel n'est pas
+  prouvée depuis l'hôte ; si l'hôte entier est arrêté, aucune sonde ni
+  notification locale ne peut s'exécuter (aucun ntfy ni sonde externe à ce
+  stade).
+
 ---
 
 ## 5. Composition Nix
@@ -275,6 +352,15 @@ Poste opérateur (Windows)
   `services.tailscale` et l'autoconnexion par fichier de clé, sans routing
   features ; il pose `ConditionPathExists` sur `tailscaled-autoconnect.service`
   pour que l'absence de clé soit sans effet.
+- `hosts/homelab-01/health.nix` (importé par `configuration.nix`) empaquette
+  `scripts/health.sh` en CLI `nixlab-health` (constantes `cfg.*` et seuils
+  `cfg.health.*` injectés), ajoute les outils hôtes nécessaires à `verify`
+  (`openssl`, `iproute2`, `curl`, `gawk`, `jq`, `util-linux` pour `flock`), et déclare les unités/timers
+  `nixlab-health.service` + `.timer` (léger, `cfg.health.schedule`) et
+  `nixlab-health-deep.service` + `.timer` (approfondi, `cfg.health.deepSchedule`).
+  tmpfiles crée aussi `/var/lib/nixlab/health.lock` (verrou persistant).
+  `scripts/health.sh` fonctionne aussi en direct depuis le dépôt et est sourcé
+  par `deploy.sh` pour partager les sondes de `verify`.
 - `checks` du flake : force l'évaluation complète des trois configurations
   (`nix flake check --impure` attrape les erreurs de syntaxe et les assertions).
   `--impure` est requis (import absolu de `hardware-configuration.nix`, variables
@@ -292,15 +378,17 @@ modules/common.nix (nixlab.*)
 ```
 
 - Conséquence : **tous les scripts d'exploitation exigent `nix eval`** (échec
-  bruyant, aucun fallback codé en dur) — exception : le paquet Nix
-  `nixlab-vault-backup` (unités des timers) reçoit les constantes `cfg.*` injectées
-  au build par le module hôte, sans `nix eval` à l'exécution. L'évaluation est
-  impure car `nixlab.network.hostLanIp` lit `NIXLAB_SSH_HOST` depuis
-  l'environnement (`.ssh/connections.conf`).
+  bruyant, aucun fallback codé en dur) — exception : les paquets Nix
+  `nixlab-vault-backup` et `nixlab-health` (unités des timers) reçoivent les
+  constantes `cfg.*` injectées au build par le module hôte, sans `nix eval` à
+  l'exécution. L'évaluation est impure car `nixlab.network.hostLanIp` lit
+  `NIXLAB_SSH_HOST` depuis l'environnement (`.ssh/connections.conf`).
 - `lab.env` charge aussi `.ssh/connections.conf` (paramètres SSH locaux, ignoré
   par Git) ; les variables locales peuvent remplacer les valeurs du flake.
 - `facts.nix` émet aussi `SNAPSHOT_PREFIX`, `FULL_PREFIX`, `LOCAL_KEEP`,
-  `MAX_SNAPSHOT_AGE`, `MAX_ARCHIVE_AGE` (options `nixlab.backup.*`). Les cibles
+  `MAX_SNAPSHOT_AGE`, `MAX_ARCHIVE_AGE` (options `nixlab.backup.*`), ainsi que
+  `INCUS_UI_PORT`, `DISK_WARN_PERCENT`, `DISK_CRITICAL_PERCENT` et
+  `TLS_WARN_DAYS` (options `nixlab.incusUiPort`/`nixlab.health.*`). Les cibles
   distantes, leurs rétentions et la configuration rclone vivent hors dépôt dans
   `/etc/nixlab/backup.conf` (fichier unique d'exploitation).
 
@@ -328,11 +416,16 @@ modules/common.nix (nixlab.*)
 | `backup.localKeep` | `168` (7 j × 24 h) |
 | `backup.dailySchedule` | `*-*-* 02:15:00` (OnCalendar systemd, heure locale) |
 | `backup.maxSnapshotAgeSeconds` / `backup.maxArchiveAgeSeconds` | `7200` (2 h) / `93600` (26 h) |
+| `health.schedule` / `health.deepSchedule` | `*:0/15` (toutes les 15 min) / `Sun *-*-* 03:37:00` (dimanche, heure locale) |
+| `health.diskWarnPercent` / `health.diskCriticalPercent` | `80` / `90` (% d'occupation ; avertissement / bloquant) |
+| `health.tlsWarnDays` | `14` (jours restants avant expiration d'un certificat public) |
 
 Assertions du module : CIDR contenant un point, domaine sans schéma ni sous-domaine,
 rétention locale (`localKeep`) et seuils de fraîcheur (`maxSnapshotAgeSeconds`,
-`maxArchiveAgeSeconds`) ≥ 1. Les rétentions par cible distante (`rétention` dans
-`backup.conf`) sont validées par `scripts/backup.sh` et `setup.ps1`.
+`maxArchiveAgeSeconds`) ≥ 1 ; seuils disque dans 1..100 avec
+`diskWarnPercent < diskCriticalPercent` ; `tlsWarnDays` ≥ 1. Les rétentions par
+cible distante (`day` dans `backup.conf`) sont validées par `scripts/backup.sh`
+et `setup.ps1`.
 
 ---
 
@@ -347,6 +440,7 @@ hosts/homelab-01/configuration.nix Composition système de l'hôte (admin, Caddy
 hosts/homelab-01/networking.nix    Réseau LAN hôte : NetworkManager en DHCP intégral, aucune IP/passerelle/DNS statique
 hosts/homelab-01/incus.nix         Daemon, preseed (bridge, pool, profil), écoute loopback uniquement
 hosts/homelab-01/backup.nix        Sauvegardes : timers systemd (snapshot horaire + export full quotidien) et CLI nixlab-vault-backup
+hosts/homelab-01/health.nix       Santé : CLI nixlab-health, timers léger (15 min) et approfondi (hebdomadaire), verrou flock, outils hôtes de sonde
 hosts/homelab-01/tailscale.nix     Tailscale optionnel : client simple, autoconnexion par fichier de clé, sans routing features
 containers/base/configuration.nix  Modèle d'image minimal (DHCP)
 containers/vaultwarden/configuration.nix  Vaultwarden :8222, réseau statique, nftables (22/8222 depuis la passerelle)
@@ -358,7 +452,8 @@ scripts/bootstrap-host.sh          Préparation hôte : Nix flakes, clés SSH co
 scripts/build-image.sh             Build tarball → extraction rootfs → import Incus (sudo)
 scripts/deploy.sh                  Orchestration : host image instances secrets configs tailscale verify all ; configs = génération vault-01
 scripts/cleanup.sh                 Nettoyage : temporaires, générations NixOS (garde courant + précédent), images Incus sans alias/non utilisées
-scripts/backup.sh                  CLI nixlab-vault-backup : snapshot froid, export-daily vers cibles déclarées, drill, restore, restore-archive, list
+scripts/backup.sh                  CLI nixlab-vault-backup : snapshot froid, export-daily vers cibles déclarées, check-remote, drill, restore, restore-archive, list
+scripts/health.sh                  Sondes partagées verify/nixlab-health (services, Incus, endpoints/TLS, capacité, sauvegardes, --deep)
 scripts/setup.ps1                  Parcours PowerShell de préparation + déploiement complet (clé publique destinataire, backup.conf, tailscale.authkey ; normalise en LF tous les fichiers transférés)
 scripts/bootstrap-windows.ps1      Bootstrap Windows : clone distant (dirname quoté), clé Ed25519, ajout sûr dans authorized_keys (saut de ligne), alias ssh nixlab
 scripts/provision-ssh.sh           Provisionnement des paramètres SSH et de la clé publique
@@ -384,9 +479,11 @@ reference_docs/                    Dossier local ignoré Git — exclu de l'anal
 ## 8. Scripts : contrat par étape (`deploy.sh`)
 
 Chaque script d'exploitation source `scripts/lab.env` (relatif à son emplacement)
-puis `scripts/lib.sh` ; exception : `scripts/backup.sh` accepte aussi le mode
-empaqueté par Nix (`hosts/homelab-01/backup.nix` injecte `cfg.*` en variables
-d'environnement et source `lib.sh` avant lui — aucune valeur recopiée). Ordre sûr
+puis `scripts/lib.sh` ; exceptions : `scripts/backup.sh` et `scripts/health.sh`
+acceptent aussi le mode empaqueté par Nix (`backup.nix`/`health.nix` injectent
+`cfg.*` en variables d'environnement et sourcent `lib.sh` avant eux — aucune
+valeur recopiée) ; `deploy.sh` source `health.sh` après `lab.env`/`lib.sh` pour
+partager les sondes de `verify`. Ordre sûr
 de `all` : **`host → image → instances → secrets → configs → verify`** (secrets
 *avant* configs : l'`EnvironmentFile` sans « - » ferait échouer le boot du service
 si l'env était absent). `host` gère aussi Tailscale s'il est configuré ; `all`
@@ -400,7 +497,7 @@ n'ajoute pas d'étape séparée.
 | `secrets` | Génère `ADMIN_TOKEN` aléatoire sur l'hôte (`~/.config/nixlab/vaultwarden.env`, 0600) et le pousse dans l'instance (0600) | Instance démarrée |
 | `configs` | Build toplevel `vault-01` (`nix build --impure`), `nix copy` de la clôture par SSH **via `admin`** (`ssh://admin@ip`, `NIX_SSHOPTS` fournit clé + port ; root SSH retiré), puis dans le conteneur `nix-env --profile /nix/var/nix/profiles/system --set "$toplevel"` (chaque déploiement = nouvelle génération de rollback), puis `switch-to-configuration` | Clés SSH conteneurs en place ; `admin` dans `trusted-users` ; secret déjà distribué |
 | `tailscale` | Installe `/etc/nixlab/tailscale.authkey` depuis `~/.config/nixlab/tailscale.authkey` si fournie (validation + 0600, écriture atomique), puis démarre `tailscaled`, `tailscaled-autoconnect.service` et `tailscaled-set.service` **sans rebuild**, attend `BackendState=Running` (120 s max, bloquant), applique le nom `nixlab` et active Tailscale SSH (`--ssh`) ; avertit si l'IPv4 Tailscale diffère de `100.64.2.254`. Ne touche ni aux conteneurs ni aux autres services. Sans clé (source ou `/etc`) : échec avec consigne | Configuration hôte déjà déployée (module `tailscale.nix`, unités `tailscaled-autoconnect.service` et `tailscaled-set.service` présentes) ; clé Tailscale sur l'hôte ou dans `~/.config/nixlab/` ; `jq` ; sudo via tty |
-| `verify` | Contrôles **bloquants** : état systemd `vault-01` = `running`, `vaultwarden` et `caddy` actifs, Vaultwarden local joignable, TLS public validé **sans `-k`** (vault + incus), redirection HTTP 80→HTTPS = `301`, négatif `HOST_LAN_IP:8222` refusé, **Tailscale si `/etc/nixlab/tailscale.authkey` est installé** (`tailscaled` actif et `BackendState=Running`, sinon ignoré ; avertit si l'IPv4 Tailscale diffère de `100.64.2.254`), sauvegardes (minuteries actives, services non en échec, fraîcheur snapshot ≤ `maxSnapshotAgeSeconds` et de chaque cible active ≤ `maxArchiveAgeSeconds` via `/var/lib/nixlab/backup-state.env`, avertissement si aucun passage) ; liste des snapshots. Site IP interne (CA locale) **non** contrôlé | Déploiement effectué ; DNS public et certificats ACME valides ; Tailscale connecté s'il est configuré |
+| `verify` | Prend d'abord le verrou `flock` partagé `/var/lib/nixlab/health.lock` (attente max 30 s via `NIXLAB_HEALTH_VERIFY_LOCK_WAIT`, échec clair s'il reste tenu), puis contrôles **bloquants** (sondes partagées `scripts/health.sh`) : état systemd `vault-01` = `running`, `vaultwarden` et `caddy` actifs, Vaultwarden joignable en direct et via Caddy sur `/` et sur la sonde applicative `/alive`, TLS public validé **sans `-k`** (vault + incus), UI Incus `200` via Caddy, redirection HTTP 80→HTTPS = `301` **avec destination conforme** à l'URL HTTPS publique de Vaultwarden, négatif `HOST_LAN_IP:8222` refusé, `incusd` n'écoute que sur le loopback (`ss -ltnp`, processus `incusd`) et l'UI Incus renvoie `403` depuis `vault-01` (source réelle du bridge, `curl --resolve`, TLS public validé), capacité `/` et pool Incus sous `diskWarnPercent`/`diskCriticalPercent` (dépassement du seuil critique = échec, seuil d'avertissement = `log_warn` non bloquant), **Tailscale si `/etc/nixlab/tailscale.authkey` est installé** (`tailscaled` actif et `BackendState=Running`, sinon ignoré ; avertit si l'IPv4 Tailscale diffère de `100.64.2.254`), sauvegardes (minuteries actives, services non en échec, fraîcheur snapshot ≤ `maxSnapshotAgeSeconds` et de chaque cible active ≤ `maxArchiveAgeSeconds` via `/var/lib/nixlab/backup-state.env` ; absence jamais observée : simple information pendant la grâce `maxSnapshotAgeSeconds`/`maxArchiveAgeSeconds` mémorisée dans `/var/lib/nixlab/health-state.env`, puis **échec bloquant** au-delà ; aucune cible active = même règle de grâce puis échec), certificats publics proches de l'expiration (< `tlsWarnDays`) signalés en avertissement non bloquant ; libère le verrou, liste des snapshots. Site IP interne (CA locale) **non** contrôlé ; drill et archives distantes réservés au contrôle hebdomadaire `nixlab-health --deep` | Déploiement effectué ; DNS public et certificats ACME valides ; Tailscale connecté s'il est configuré ; aucun autre contrôle de santé ne doit détenir le verrou plus de 30 s (sinon réessayer) |
 | `all` | Les six étapes dans l'ordre (`host` inclut Tailscale s'il est configuré) | Réservé à l'installation / déploiement complet |
 
 - `build-image.sh` n'a pas besoin d'être lancé séparément avant `all`.
@@ -450,7 +547,7 @@ Incus, à `/etc/nixos/hardware-configuration.nix` ni au `/nix/store` hors GC.
 `scripts/backup.sh` (nom système `nixlab-vault-backup` une fois empaqueté par
 `hosts/homelab-01/backup.nix`) est le seul point d'entrée des sauvegardes ; il
 n'ajoute aucune étape à `deploy.sh` (unités/timers installés par `host`).
-Sous-commandes : `snapshot`, `list`, `export-daily`, `drill [snapshot]`,
+Sous-commandes : `snapshot`, `list`, `export-daily`, `check-remote`, `drill [snapshot]`,
 `restore <snapshot>`, `restore-archive <cible|fichier> [clé-SSH|age]
 [dossier-sortie]`, `help` — voir §4 et §10.
 
@@ -471,6 +568,46 @@ Sous-commandes : `snapshot`, `list`, `export-daily`, `drill [snapshot]`,
   `${FULL_PREFIX}-<date>.tar.zst.age` ; refus si snapshot > `MAX_SNAPSHOT_AGE` ;
   état non secret `/var/lib/nixlab/backup-state.env` mis à jour atomiquement
   (`LAST_EXPORT_<NOM>_*`, lus par `verify`).
+- `check-remote` (sans secret, sans téléchargement) : pour chaque cible active,
+  relit `LAST_EXPORT_<NOM>_NAME`, vérifie que ce nom d'archive est bien préfixé
+  `FULL_PREFIX-` et suffixé `.tar.zst.age`, qu'il figure dans le listing rclone
+  de la cible, et que `${archive}.sha256` est lisible, formé de 64 hexadécimales
+  et du nom de l'archive. Utilisé par `nixlab-health --deep` ; ne prouve ni le
+  contenu ni la restaurabilité de l'archive distante.
+
+### Santé hors déploiement (`scripts/health.sh`, `nixlab-health`)
+
+Le détail des sondes, de la grâce et des codes de retour est en §4. Contrat
+d'exploitation :
+
+- `sudo nixlab-health` (ou `scripts/health.sh` depuis le clone) exécute le
+  contrôle léger à la demande ; `sudo nixlab-health --deep` ajoute le drill
+  SQLite (`nixlab-vault-backup drill`) et `check-remote`. Chaque invocation
+  prend le verrou exclusif `/var/lib/nixlab/health.lock` (`flock -n -E 75`) ;
+  si une autre exécution (timer léger, approfondi, `verify` ou manuel) le
+  détient déjà, elle est ignorée avec le code 0 et le message « contrôle
+  ignoré sans échec ».
+- `nixlab-health.timer` déclenche le léger selon `cfg.health.schedule`
+  (`*:0/15` par défaut, `Persistent = false`, `AccuracySec = 1min`) ;
+  `nixlab-health-deep.timer` déclenche l'approfondi selon
+  `cfg.health.deepSchedule` (`Sun *-*-* 03:37:00` par défaut,
+  `Persistent = true`). Les services sont `Type=oneshot` (`Nice=10`,
+  `TimeoutStartSec` 3 min pour le léger, 30 min pour l'approfondi), lancés par
+  les timers installés par `deploy.sh host` (`nixos-rebuild switch`).
+- État non secret `/var/lib/nixlab/health-state.env` : créé vide en 0644
+  root:root par tmpfiles, mis à jour atomiquement par `scripts/health.sh`
+  (`mkdir`/`tee`/`chmod`/`mv` via `sudo` quand `verify` tourne en `admin`) ;
+  contient uniquement les horodatages `MISSING_*_SINCE`.
+- Verrou `/var/lib/nixlab/health.lock` : fichier vide persistant 0644 root:root
+  créé par tmpfiles, jamais remplacé (inode stable) ; ouvert en lecture seule
+  par `exec {fd}<` et verrouillé exclusivement via `flock` (util-linux). Le
+  descripteur est libéré explicitement (`health_lock_release`) après les
+  sondes ou par la fin du processus ; un processus interrompu libère le verrou
+  côté noyau.
+- Diagnostic : `systemctl status nixlab-health.service nixlab-health-deep.service`,
+  `journalctl -u nixlab-health -u nixlab-health-deep`, `systemctl list-timers 'nixlab-health*'`.
+  Un code 2 (avertissement) marque aussi le service en échec jusqu'au prochain
+  succès ; `deploy.sh verify` n'échoue pas sur ces avertissements.
 
 ---
 
@@ -506,6 +643,14 @@ Sous-commandes : `snapshot`, `list`, `export-daily`, `drill [snapshot]`,
   avec `<NOM>` = nom de cible en majuscules, `-` → `_`) est dans
   `/var/lib/nixlab/backup-state.env` (0644, tmpfiles, écrit atomiquement par
   `scripts/backup.sh`) ; il ne contient aucun secret.
+- L'état non secret des absences observées (`MISSING_SNAPSHOT_SINCE`,
+  `MISSING_EXPORT_<NOM>_SINCE`, `MISSING_TARGETS_SINCE`) est dans
+  `/var/lib/nixlab/health-state.env` (0644 root:root, tmpfiles, écrit
+  atomiquement par `scripts/health.sh`) ; il ne contient que des horodatages
+  epoch, aucun secret.
+- Le verrou `/var/lib/nixlab/health.lock` (0644 root:root, tmpfiles, fichier
+  vide jamais remplacé) ne contient aucune donnée ; seul son inode porte le
+  `flock` exclusif. Il sérialise toutes les exécutions de santé et `verify`.
 - Persistance : volume Incus `nixlab-vaultwarden` (pool `nixlab-btrfs`) monté sur
   `/var/lib/vaultwarden`, survit au cycle de vie du conteneur ; un snapshot local
   n'est pas une sauvegarde hors site. Clé privée SSH (ou clé age dédiée) et
@@ -582,6 +727,7 @@ GIT_EDITOR=true git pull --no-rebase
 nix flake check --impure
 ./scripts/deploy.sh configs     # changement applicatif courant (vault-01)
 ./scripts/deploy.sh verify      # validation bout en bout (bloquant)
+sudo nixlab-health              # contrôle léger à la demande (0 OK, 1 échec, 2 avertissement)
 ./scripts/cleanup.sh -n         # plan de nettoyage (aucune modification)
 ./scripts/cleanup.sh            # purge temporaires + générations (garde courant + précédent)
 ```
@@ -592,6 +738,35 @@ manque, jamais copié dans le dépôt) puis `verify`. `modules/container-base.ni
 (image `nixlab-base` **et** `vault-01`) : `image` (ou `all`) puis `configs` ;
 `containers/vaultwarden/configuration.nix` : `configs` seul. Chaque `configs` crée
 une nouvelle génération `vault-01` (rollback manuel possible).
+
+### Santé périodique (fonctionnement normal)
+
+```bash
+sudo nixlab-health                              # contrôle léger immédiat
+sudo nixlab-health --deep                       # + drill SQLite + archives distantes
+systemctl status nixlab-health.service nixlab-health-deep.service
+journalctl -u nixlab-health -u nixlab-health-deep
+systemctl list-timers 'nixlab-health*'          # ticks 15 min + approfondi hebdomadaire
+```
+
+- Après un `deploy.sh host` (ou `all`), les timers sont actifs ; aucun rebuild
+  n'est requis pour une exécution manuelle de `nixlab-health`. En cas d'échec,
+  le journal indique la sonde et la cause ; corriger l'état puis relancer
+  `sudo nixlab-health` (ou `deploy.sh verify` pour la validation complète).
+- Si le journal affiche « une autre exécution de santé est en cours … contrôle
+  ignoré sans échec », un contrôle léger, approfondi, manuel ou `verify` détient
+  déjà le verrou : laisser finir celui-ci. `deploy.sh verify` attend le verrou
+  jusqu'à 30 s puis échoue avec la même indication s'il reste occupé.
+- Pendant la grâce initiale, `aucun snapshot/export enregistré` est normal et
+  visible dans le journal ; le dépassement des seuils `maxSnapshotAgeSeconds` /
+  `maxArchiveAgeSeconds` depuis la première observation d'absence devient
+  bloquant. Pour réarmer volontairement une grâce après un changement de cible,
+  supprimer le marqueur correspondant dans `/var/lib/nixlab/health-state.env`
+  (état non critique, jamais un secret).
+- `nixlab-health --deep` est le seul contrôle automatisé qui exerce réellement
+  la restauration locale (drill) et interroge les cibles distantes ; il ne
+  remplace pas le drill de restauration hors site avec la clé privée de
+  l'opérateur (`restore-archive`).
 
 ### Tailscale (optionnel, au setup ou plus tard)
 
@@ -671,6 +846,7 @@ sudo nixlab-vault-backup drill [snapshot]     # vérif SQLite non destructive
 sudo nixlab-vault-backup restore <snapshot>   # RESTAURATION destructive explicite
 sudo nixlab-vault-backup restore-archive <cible> <clé-privée-SSH|age> [dossier]  # drill/restauration hors site
 sudo nixlab-vault-backup export-daily         # archive full chiffrée vers les cibles déclarées
+sudo nixlab-vault-backup check-remote         # présence + format .sha256 distants (sans téléchargement)
 systemctl list-timers 'nixlab-vault-*'        # planification horaire / quotidienne
 ```
 
@@ -787,8 +963,20 @@ l'étape `deploy.sh` correspondante pour reconstruire l'état sain depuis le dé
   publique SSH opérateur ou `age1…`, clé privée jamais sur l'hôte) ;
   `export-daily` refuse un snapshot périmé (`maxSnapshotAgeSeconds`) ;
   `restore`/`restore-archive` explicites ; `verify` bloquant (état `running`,
-  services, TLS public sans `-k`, 301, négatif 8222, timers, fraîcheur par cible ;
-  site IP non contrôlé).
+  services, `/alive`, exposition Incus loopback + refus 403 bridge, TLS public
+  sans `-k` et expiration, 301 + destination, négatif 8222, capacité, timers,
+  fraîcheur par cible et absence prolongée après grâce ; site IP non contrôlé).
+- **Santé** : `scripts/health.sh` est l'unique définition des sondes partagées
+  `verify`/`nixlab-health` ; seuils et planifications dans `nixlab.health.*`
+  (jamais recopiés dans les scripts) ; `nixlab-health` léger toutes les 15 min
+  (`*:0/15`, sans rattrapage), approfondi hebdomadaire (`Sun *-*-* 03:37:00`,
+  `Persistent`) ; verrou `flock` exclusif unique `/var/lib/nixlab/health.lock`
+  (léger/approfondi/manuel : non bloquant, ignoré code 0 si déjà tenu ;
+  `verify` : attente 30 s puis échec) sérialisant aussi les accès à
+  `health-state.env` ; état de grâce non secret
+  `/var/lib/nixlab/health-state.env` (absence jamais vue : grâce puis échec) ;
+  codes 0/1/2 ; pas de ntfy ni de sonde externe à ce stade ; le site IP par CA
+  interne reste non contrôlé.
 - **Rebuild optimisé et scopé (atomique)** : cibler l'étape `deploy.sh` la plus
   étroite, réutiliser l'inchangé (cache Nix, SHA-256 image, volume/device/secret)
   et basculer les écritures critiques par temporaire + `mv` ; jamais de
@@ -829,6 +1017,14 @@ l'étape `deploy.sh` correspondante pour reconstruire l'état sain depuis le dé
 8. **P0 — Inscriptions Vaultwarden ouvertes** : `SIGNUPS_ALLOWED = true` reste
    inchangé par les P1 ; à traiter séparément (fermer les inscriptions après
    création des comptes ou les encadrer).
+9. **Résolu (2026-12-20) — Sondes complétées et contrôle périodique** :
+   `scripts/health.sh` partagé par `verify` et `nixlab-health` ; ajout des
+   tests négatifs Incus (loopback `incusd`, `403` bridge), de `/alive`
+   (base SQLite), des seuils disque, de l'expiration TLS, de la destination du
+   `301` et de la grâce d'absence de sauvegarde devenue bloquante ; timer léger
+   15 min, approfondi hebdomadaire (`drill` + `check-remote`). Reste ouvert :
+   notifications `ntfy`, sonde externe, site IP par CA interne, et téléchargement/
+   vérification complète d'une archive distante.
 
 ### Pièges rencontrés au déploiement réel (leçons à ne pas réapprendre)
 
@@ -992,6 +1188,7 @@ nix build --impure .#nixosConfigurations.homelab-01.config.system.build.toplevel
 nix build --impure .#nixosConfigurations.nixlab-base.config.system.build.tarball
 nix build --impure .#nixosConfigurations.vault-01.config.system.build.toplevel
 nix eval --raw --impure --file scripts/facts.nix
+bash -n scripts/health.sh scripts/backup.sh scripts/deploy.sh
 ```
 
 Après un déploiement explicitement demandé :
@@ -999,14 +1196,19 @@ Après un déploiement explicitement demandé :
 ```bash
 ./scripts/deploy.sh verify
 # bloquant : état systemd running, vaultwarden/caddy actifs, TLS public sans -k,
-# redirection 301, négatif 8222, timers et fraîcheur ; Tailscale si configuré ;
-# site IP/CA non contrôlé
+# redirection 301 + destination, négatif 8222, exposition Incus (loopback + 403
+# bridge), /alive, capacité, timers/fraîcheur/absence prolongée ; Tailscale si
+# configuré ; site IP/CA non contrôlé
+sudo nixlab-health                    # léger : 0 OK, 1 échec, 2 avertissement
+sudo nixlab-health --deep             # + drill dernier snapshot + check-remote
+systemctl list-timers 'nixlab-health*' 'nixlab-vault-*'
+systemctl is-failed nixlab-health.service nixlab-health-deep.service
 ```
 
 Nettoyage (hôte, sur demande explicite) :
 
 ```bash
-bash -n scripts/cleanup.sh scripts/deploy.sh
+bash -n scripts/cleanup.sh scripts/deploy.sh scripts/health.sh
 ./scripts/cleanup.sh --dry-run          # plan seul
 ./scripts/cleanup.sh                    # purge ; courant + précédent conservés
 nix-env --profile /nix/var/nix/profiles/system --list-generations                 # hôte

@@ -13,6 +13,8 @@
 #   list               liste les snapshots locaux du volume Vaultwarden
 #   export-daily       archive full chiffrée du dernier snapshot vers les cibles
 #                      actives déclarées dans /etc/nixlab/backup.conf
+#   check-remote       vérifie la présence de la dernière archive distante et de
+#                      sa somme SHA-256 sur chaque cible déclarée (sans téléchargement)
 #   drill [snapshot]   vérifie l'intégrité SQLite d'un snapshot (non destructif)
 #   restore <snapshot> restaure le volume depuis un snapshot (destructif, explicite)
 #   restore-archive <cible|fichier> [clé-privée-SSH|age] [dossier-sortie]
@@ -20,7 +22,8 @@
 #   help
 #
 # L'état non secret des derniers succès est consigné dans
-# /var/lib/nixlab/backup-state.env (écrit atomiquement, lu par deploy.sh verify).
+# /var/lib/nixlab/backup-state.env (écrit atomiquement, lu par deploy.sh verify
+# et nixlab-health).
 #
 # Deux modes d'exécution :
 #   - dépôt : `bash scripts/backup.sh <cmd>` (source lab.env + lib.sh) ;
@@ -78,6 +81,9 @@ Usage : nixlab-vault-backup <sous-commande>
                        actives déclarées dans /etc/nixlab/backup.conf (blocs
                        [nom] non commentés : config rclone + path + day, au
                        moins un) ; refuse un snapshot plus vieux que MAX_SNAPSHOT_AGE
+  check-remote         vérifie que la dernière archive enregistrée par cible et sa
+                       somme SHA-256 sont présentes et lisibles à distance (aucun
+                       téléchargement de l'archive ; ne remplace pas un drill)
   drill [snapshot]     vérifie l'intégrité SQLite d'un snapshot sans toucher à la prod
   restore <snapshot>   restaure le volume Vaultwarden depuis un snapshot (destructif)
   restore-archive <cible|fichier> [clé-privée-SSH|age] [dossier-sortie]
@@ -225,6 +231,12 @@ backup_state_set() { # backup_state_set <clé> <valeur>
     rm -f -- "$tmp"
     log_warn "état de sauvegarde non enregistré (écriture impossible : $_BACKUP_STATE_FILE)"
   fi
+}
+
+# Lit une clé du fichier d'état non secret (vide si absente/illisible).
+backup_state_get() { # backup_state_get <clé>
+  awk -F= -v k="$1" '$1 == k { print substr($0, index($0, "=") + 1); exit }' \
+    "$_BACKUP_STATE_FILE" 2>/dev/null || true
 }
 
 # Liste les noms de snapshots du volume (un par ligne, sans préfixe volume).
@@ -588,6 +600,76 @@ cmd_export_daily() {
 }
 
 # ----------------------------------------------------------------------------
+# check-remote : présence des dernières archives distantes (sans téléchargement)
+# ----------------------------------------------------------------------------
+
+# Contrôle non destructif et sans secret : pour chaque cible active, l'archive
+# nommée dans LAST_EXPORT_<NOM>_NAME doit exister sur le remote, et son fichier
+# .sha256 doit être lisible, bien formé (64 hexadécimaux + nom de l'archive).
+# Ne télécharge pas l'archive et ne remplace donc pas un drill de restauration.
+cmd_check_remote() {
+  require_var FULL_PREFIX
+  require_cmd awk
+  require_cmd grep
+  require_cmd rclone
+  require_cmd tr
+  load_backup_targets
+
+  local rc=0 idx name path state_key archive base listing sha_line
+  for (( idx=0; idx<${#_BACKUP_TARGET_NAMES[@]}; idx++ )); do
+    name="${_BACKUP_TARGET_NAMES[$idx]}"
+    path="${_BACKUP_TARGET_PATHS[$idx]}"
+    state_key="$(printf '%s' "$name" | tr '[:lower:]-' '[:upper:]_')"
+    archive="$(backup_state_get "LAST_EXPORT_${state_key}_NAME")"
+    if [ -z "$archive" ]; then
+      log_warn "[$name] aucune archive enregistrée dans l'état : lancer l'export quotidien avant le contrôle distant"
+      rc=1
+      continue
+    fi
+    if [[ ! "$archive" =~ ^[A-Za-z0-9._-]+$ ]] \
+      || [[ "$archive" != "${FULL_PREFIX}-"* ]] \
+      || [[ "$archive" != *.tar.zst.age ]]; then
+      log_warn "[$name] nom d'archive enregistré invalide : « $archive »"
+      rc=1
+      continue
+    fi
+    base="${path%/}"
+    if ! listing="$(rclone_backup lsf --files-only "${base}/" 2>/dev/null)"; then
+      log_warn "[$name] impossible de lister la cible distante : ${base}/"
+      rc=1
+      continue
+    fi
+    if ! grep -Fxq -- "$archive" <<< "$listing"; then
+      log_warn "[$name] archive distante absente ou inaccessible : ${base}/${archive}"
+      rc=1
+      continue
+    fi
+    if ! sha_line="$(rclone_backup cat "${base}/${archive}.sha256" 2>/dev/null)"; then
+      log_warn "[$name] somme SHA-256 distante absente ou illisible : ${base}/${archive}.sha256"
+      rc=1
+      continue
+    fi
+    if ! printf '%s\n' "$sha_line" | awk -v f="$archive" '
+        NF == 2 {
+          n = $2
+          sub(/^\*/, "", n)
+          if (length($1) == 64 && $1 ~ /^[0-9a-f]+$/ && n == f) ok = 1
+        }
+        END { exit (ok ? 0 : 1) }
+      '; then
+      log_warn "[$name] somme SHA-256 distante mal formée ou ne correspondant pas à $archive"
+      rc=1
+      continue
+    fi
+    log "[$name] OK : archive distante et somme SHA-256 présentes ($archive)"
+  done
+
+  [ "$rc" -eq 0 ] \
+    || die "vérification des archives distantes en échec sur au moins une cible (voir avertissements ci-dessus)"
+  log "check-remote OK : dernière archive et somme SHA-256 présentes sur les ${#_BACKUP_TARGET_NAMES[@]} cible(s)"
+}
+
+# ----------------------------------------------------------------------------
 # drill : vérification non destructive d'un snapshot (intégrité SQLite)
 # ----------------------------------------------------------------------------
 
@@ -805,6 +887,10 @@ nixlab_backup_main() {
     export-daily)
       [ "$#" -eq 1 ] || die "arguments inattendus pour export-daily"
       cmd_export_daily
+      ;;
+    check-remote)
+      [ "$#" -eq 1 ] || die "arguments inattendus pour check-remote"
+      cmd_check_remote
       ;;
     drill)
       [ "$#" -le 2 ] || die "trop d'arguments pour drill (drill [snapshot])"

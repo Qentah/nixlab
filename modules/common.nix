@@ -165,7 +165,8 @@ in
         default = 7200;
         description = ''
           Âge maximal toléré (secondes) du dernier snapshot pour l'export
-          quotidien et le contrôle bloquant de `deploy.sh verify` (défaut : 2 h).
+          quotidien et les contrôles bloquants de `deploy.sh verify` et
+          `nixlab-health` (défaut : 2 h).
         '';
       };
       maxArchiveAgeSeconds = lib.mkOption {
@@ -173,7 +174,60 @@ in
         default = 93600;
         description = ''
           Âge maximal toléré (secondes) de la dernière archive complète sur
-          chaque cible hors site pour `deploy.sh verify` (défaut : 26 h).
+          chaque cible hors site pour `deploy.sh verify` et `nixlab-health`
+          (défaut : 26 h).
+        '';
+      };
+    };
+
+    # Contrôles de santé : `deploy.sh verify` (au déploiement) et le paquet
+    # `nixlab-health` (minuterie périodique légère + contrôle approfondi
+    # hebdomadaire). Les seuils sont des pourcentages d'occupation des systèmes
+    # de fichiers ; un dépassement du seuil critique est bloquant, un
+    # dépassement du seuil d'avertissement est signalé.
+    health = {
+      schedule = lib.mkOption {
+        type = lib.types.str;
+        default = "*:0/15";
+        description = ''
+          Expression OnCalendar systemd du contrôle de santé léger
+          (défaut : toutes les 15 minutes).
+        '';
+      };
+      deepSchedule = lib.mkOption {
+        type = lib.types.str;
+        default = "Sun *-*-* 03:37:00";
+        description = ''
+          Expression OnCalendar systemd du contrôle approfondi hebdomadaire
+          (drill d'intégrité du dernier snapshot + présence des archives
+          distantes ; défaut : dimanche à 03:37, heure locale de l'hôte,
+          après l'export quotidien de 02:15 et hors des ticks légers ; les
+          exécutions simultanées sont de toute façon sérialisées par flock).
+        '';
+      };
+      diskWarnPercent = lib.mkOption {
+        type = lib.types.int;
+        default = 80;
+        description = ''
+          Seuil d'avertissement d'occupation (%) du système de fichiers hôte
+          et du pool de stockage Incus.
+        '';
+      };
+      diskCriticalPercent = lib.mkOption {
+        type = lib.types.int;
+        default = 90;
+        description = ''
+          Seuil critique d'occupation (%) du système de fichiers hôte et du
+          pool de stockage Incus : bloquant pour `verify` et `nixlab-health`.
+        '';
+      };
+      tlsWarnDays = lib.mkOption {
+        type = lib.types.int;
+        default = 14;
+        description = ''
+          Nombre de jours restants avant expiration d'un certificat TLS public
+          à partir duquel un avertissement est émis (Caddy renouvelle via ACME
+          DNS-01 Infomaniak).
         '';
       };
     };
@@ -197,6 +251,16 @@ in
       {
         assertion = cfg.backup.maxSnapshotAgeSeconds >= 1 && cfg.backup.maxArchiveAgeSeconds >= 1;
         message = "nixlab.backup.maxSnapshotAgeSeconds et maxArchiveAgeSeconds doivent être des entiers positifs.";
+      }
+      {
+        assertion = cfg.health.diskWarnPercent >= 1 && cfg.health.diskWarnPercent <= 100
+          && cfg.health.diskCriticalPercent >= 1 && cfg.health.diskCriticalPercent <= 100
+          && cfg.health.diskWarnPercent < cfg.health.diskCriticalPercent;
+        message = "nixlab.health.diskWarnPercent et diskCriticalPercent doivent être des pourcentages (1..100) avec diskWarnPercent < diskCriticalPercent.";
+      }
+      {
+        assertion = cfg.health.tlsWarnDays >= 1;
+        message = "nixlab.health.tlsWarnDays doit être un entier positif.";
       }
     ];
   };

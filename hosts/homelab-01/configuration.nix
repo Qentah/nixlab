@@ -12,6 +12,7 @@ in
     ./networking.nix
     ./incus.nix
     ./backup.nix
+    ./health.nix
     ./tailscale.nix
   ];
 
