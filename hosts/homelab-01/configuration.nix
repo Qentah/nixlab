@@ -12,6 +12,7 @@ in
     ./networking.nix
     ./incus.nix
     ./backup.nix
+    ./tailscale.nix
   ];
 
   boot.loader.grub = {
@@ -120,11 +121,11 @@ in
       allowedUDPPorts = [ 53 67 ];
     };
     # Filtrage de chemin inverse strict (`true` équivaut à "strict" ; le défaut
-    # de nixpkgs 26.11 est "loose"). Aucun routage asymétrique ni Tailscale
-    # n'est configuré dans le dépôt : ne repasser à "loose" que si un routage
-    # asymétrique (VPN/subnet router) est ajouté ; sinon les paquets dont la
-    # source n'est pas joignable via l'interface d'entrée sont abandonnés en
-    # prerouting.
+    # de nixpkgs 26.11 est "loose"). Le client Tailscale optionnel est configuré
+    # avec `useRoutingFeatures = "none"` (pas de subnet router ni d'exit node)
+    # et ne doit pas faire passer ce réglage à "loose" ; ne le faire que si un
+    # routage asymétrique est ajouté. Sinon les paquets dont la source n'est pas
+    # joignable via l'interface d'entrée sont abandonnés en prerouting.
     checkReversePath = true;
   };
 

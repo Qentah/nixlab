@@ -20,9 +20,9 @@ cd "$REPO_ROOT"
 # --- Fichiers secrets / locaux interdits dans l'index ---
 forbidden="$(
   git diff --cached --name-only --diff-filter=ACMR -- \
-    '.ssh/*' 'secrets/*.env' 'secrets/*.token' 'secrets/*.conf' \
+    '.ssh/*' 'secrets/*.env' 'secrets/*.token' 'secrets/*.conf' 'secrets/*.authkey' \
     'secrets/*.age' 'secrets/*.age.*' \
-  | grep -Ev '^(\.ssh/connections\.conf\.example|secrets/caddy\.env\.example|secrets/backup\.conf\.example)$' || true
+  | grep -Ev '^(\.ssh/connections\.conf\.example|secrets/caddy\.env\.example|secrets/backup\.conf\.example|secrets/tailscale\.authkey\.example)$' || true
 )"
 if [ -n "$forbidden" ]; then
   printf 'pre-commit: ERREUR — fichiers locaux/secrets indexés :\n%s\n' "$forbidden" >&2

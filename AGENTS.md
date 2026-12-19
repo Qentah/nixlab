@@ -26,8 +26,9 @@
 | Image de base | alias Incus `nixlab-nixos` (tarball NixOS, `system.build.tarball`) |
 | Stockage | pool Incus Btrfs `nixlab-btrfs` (8 GiB), volume `nixlab-vaultwarden` → `/var/lib/vaultwarden` |
 | Sauvegardes | snapshot froid horaire local (168 max, 7 j) ; export full quotidien chiffré `age` vers les cibles actives de `/etc/nixlab/backup.conf` ; CLI `nixlab-vault-backup` ; `verify` bloquant (état, services, TLS public, 301, négatif 8222, timers/fraîcheur) ; détail §4, §8 |
+| Tailscale | optionnel, non interactif : client simple sans subnet router ni exit node, nom Tailscale/MagicDNS `nixlab`, Tailscale SSH activé (`--ssh`, ACL du tailnet requise), clé `/etc/nixlab/tailscale.authkey` (0600, hors dépôt) ; `secrets/tailscale.authkey` au setup ou `deploy.sh tailscale` plus tard ; sans clé, démon non connecté sans impact ; IPv4 souhaitée `100.64.2.254` non imposable par l'hôte (console Tailscale / IP pool beta), avertissement si différente |
 | Admin | `admin`, seul compte SSH (clés uniquement ; root SSH désactivé) ; hôte : mot de passe pour `sudo` et console Proxmox/ttyS0 ; conteneurs : sudo NOPASSWD limité à `admin` (`%wheel` avec mot de passe) |
-| Déploiement | `./scripts/deploy.sh <étape>` — étapes : `host image instances secrets configs verify all` ; `configs` = nouvelle génération `vault-01` |
+| Déploiement | `./scripts/deploy.sh <étape>` — étapes : `host image instances secrets configs tailscale verify all` ; `configs` = nouvelle génération `vault-01` ; `host` inclut Tailscale s'il est configuré |
 | Nettoyage | `./scripts/cleanup.sh [--dry-run|-n]` (hôte) : temporaires, images Incus sans alias/non utilisées, générations NixOS au-delà de courant + précédent ; `--help`/`-h` (§8) |
 | Poste de dev | Windows + PowerShell 7 ; **Nix indisponible localement** ; validation Nix sur l'hôte |
 | Langue | commentaires et documentation en **français** |
@@ -46,7 +47,7 @@
   atomique, comme `scripts/bootstrap-host.sh` avant de composer `authorized_keys`.
   Côté PowerShell, `scripts/setup.ps1` normalise en LF **tous** les fichiers texte
   déposés dans `~/.nixlab-setup` (`connections.conf`, `caddy.env`, clé publique,
-  `backup.conf` s'il existe) avant leur `install` ; ne jamais committer de CRLF
+  `backup.conf`, `tailscale.authkey` s'ils existent) avant leur `install` ; ne jamais committer de CRLF
   et vérifier les octets en cas de doute.
 - **`hardware-configuration.nix` hors dépôt** : généré sur l'hôte dans
   `/etc/nixos/hardware-configuration.nix` (`nixos-generate-config`), importé par
@@ -161,6 +162,34 @@ Poste opérateur (Windows)
   `tls_server_name 127.0.0.1` (remplace `tls_insecure_skip_verify`),
   `systemd.services.caddy.after = [ "incus.service" ]` ; si Incus régénère
   `server.crt`, `systemctl reload caddy` (sinon 502 fail-closed).
+- **Tailscale (optionnel, non interactif)** : client simple de l'hôte
+  (`services.tailscale.enable`, `useRoutingFeatures = "none"`,
+  `--accept-dns=false`, `checkReversePath = true` conservé, UDP 41641 non
+  ouvert) ; pas de subnet router, d'exit node ni de route acceptée. La clé
+  d'authentification (`tskey-auth-…`, une ligne brute) vient de
+  `secrets/tailscale.authkey` (ignoré Git) → `~/.config/nixlab/tailscale.authkey`
+  (0600) → `/etc/nixlab/tailscale.authkey` (0600 root) par `deploy.sh
+  host`/`tailscale` ; elle n'est jamais dans le store Nix ni affichée.
+  `tailscaled` est toujours installé ; `tailscaled-autoconnect.service` est
+  neutralisé par `ConditionPathExists` sans clé, puis démarré à chaud par
+  `deploy.sh tailscale` (sans rebuild) ou après le switch de `deploy.sh host`.
+  `verify` bloque si la clé est installée et que `tailscaled` n'est pas actif ou
+  que `BackendState != Running` ; sans clé, il ignore Tailscale. Le nom
+  Tailscale/MagicDNS est `nixlab` (`--hostname=nixlab` dans `extraUpFlags` et
+  `extraSetFlags` ; `tailscaled-set.service` le réapplique à chaud, y compris à
+  un appareil déjà `Running`). L'adresse IPv4 `100.64.2.254` **ne peut pas être
+  fixée depuis l'hôte** : Tailscale attribue l'adresse et seul un
+  administrateur du tailnet peut la changer dans la console (IP pool, beta).
+  `deploy.sh` et `verify` avertissent si l'adresse réelle diffère, sans bloquer.
+  Tailscale SSH est activé (`--ssh` dans `extraUpFlags` et `extraSetFlags`) :
+  l'OpenSSH par clés reste en place pour le LAN, mais le port 22 de l'IP
+  Tailscale reçu depuis le tailnet est intercepté par Tailscale, qui authentifie
+  par identité selon la politique ACL (`ssh`, `users: ["admin"]` pour limiter à
+  `admin`). Sans règle ACL adaptée, les connexions Tailscale SSH sont refusées ;
+  la policy par défaut (non modifiée) autorise en check mode les appareils
+  personnels pour root et non-root.
+  Accès tailnet aux services : ports 22/80/443/8443 déjà ouverts et Caddy
+  `@admin` couvre `100.64.0.0/10`.
 
 ### Sauvegardes et PCA/PRA
 
@@ -242,6 +271,10 @@ Poste opérateur (Windows)
   `scripts/backup.sh` en CLI `nixlab-vault-backup` (constantes `cfg.*` injectées)
   et déclare les timers systemd de sauvegarde ; `scripts/backup.sh` fonctionne
   aussi en direct depuis le dépôt (source `lab.env` + `lib.sh`).
+- `hosts/homelab-01/tailscale.nix` (importé par `configuration.nix`) active
+  `services.tailscale` et l'autoconnexion par fichier de clé, sans routing
+  features ; il pose `ConditionPathExists` sur `tailscaled-autoconnect.service`
+  pour que l'absence de clé soit sans effet.
 - `checks` du flake : force l'évaluation complète des trois configurations
   (`nix flake check --impure` attrape les erreurs de syntaxe et les assertions).
   `--impure` est requis (import absolu de `hardware-configuration.nix`, variables
@@ -314,6 +347,7 @@ hosts/homelab-01/configuration.nix Composition système de l'hôte (admin, Caddy
 hosts/homelab-01/networking.nix    Réseau LAN hôte : NetworkManager en DHCP intégral, aucune IP/passerelle/DNS statique
 hosts/homelab-01/incus.nix         Daemon, preseed (bridge, pool, profil), écoute loopback uniquement
 hosts/homelab-01/backup.nix        Sauvegardes : timers systemd (snapshot horaire + export full quotidien) et CLI nixlab-vault-backup
+hosts/homelab-01/tailscale.nix     Tailscale optionnel : client simple, autoconnexion par fichier de clé, sans routing features
 containers/base/configuration.nix  Modèle d'image minimal (DHCP)
 containers/vaultwarden/configuration.nix  Vaultwarden :8222, réseau statique, nftables (22/8222 depuis la passerelle)
 scripts/facts.nix                  Conversion options flake → affectations shell
@@ -322,14 +356,15 @@ scripts/lib.sh                     Helpers : log/log_warn/die/require_cmd/instan
                                    wait_instance/incus_instance_ip/volume_path/age_pub
 scripts/bootstrap-host.sh          Préparation hôte : Nix flakes, clés SSH conteneurs, hardware-configuration.nix généré s'il manque
 scripts/build-image.sh             Build tarball → extraction rootfs → import Incus (sudo)
-scripts/deploy.sh                  Orchestration : host image instances secrets configs verify all ; configs = génération vault-01
+scripts/deploy.sh                  Orchestration : host image instances secrets configs tailscale verify all ; configs = génération vault-01
 scripts/cleanup.sh                 Nettoyage : temporaires, générations NixOS (garde courant + précédent), images Incus sans alias/non utilisées
 scripts/backup.sh                  CLI nixlab-vault-backup : snapshot froid, export-daily vers cibles déclarées, drill, restore, restore-archive, list
-scripts/setup.ps1                  Parcours PowerShell de préparation + déploiement complet (clé publique destinataire, backup.conf ; normalise en LF tous les fichiers transférés)
+scripts/setup.ps1                  Parcours PowerShell de préparation + déploiement complet (clé publique destinataire, backup.conf, tailscale.authkey ; normalise en LF tous les fichiers transférés)
 scripts/bootstrap-windows.ps1      Bootstrap Windows : clone distant (dirname quoté), clé Ed25519, ajout sûr dans authorized_keys (saut de ligne), alias ssh nixlab
 scripts/provision-ssh.sh           Provisionnement des paramètres SSH et de la clé publique
 secrets/caddy.env.example          Exemple sans secret du token DNS Caddy
 secrets/backup.conf.example        Gabarit INI unique : blocs [nom] (rclone + path + day ; pass en clair ; LAN actif, exemple kDrive WebDAV commenté avec mot de passe d'application)
+secrets/tailscale.authkey.example  Gabarit de clé d'authentification Tailscale (le fichier réel secrets/tailscale.authkey est ignoré Git)
 .ssh/connections.conf.example      Modèle des paramètres SSH locaux (ignoré par Git)
 quality/                           Dossier local ignoré Git — exclu de l'analyse agent (§2) sauf demande explicite
 reference_docs/                    Dossier local ignoré Git — exclu de l'analyse agent (§2) sauf demande explicite
@@ -354,17 +389,19 @@ empaqueté par Nix (`hosts/homelab-01/backup.nix` injecte `cfg.*` en variables
 d'environnement et source `lib.sh` avant lui — aucune valeur recopiée). Ordre sûr
 de `all` : **`host → image → instances → secrets → configs → verify`** (secrets
 *avant* configs : l'`EnvironmentFile` sans « - » ferait échouer le boot du service
-si l'env était absent).
+si l'env était absent). `host` gère aussi Tailscale s'il est configuré ; `all`
+n'ajoute pas d'étape séparée.
 
 | Étape | Effet | Préconditions |
 | --- | --- | --- |
-| `host` | Vérifie `/etc/nixos/hardware-configuration.nix` et le génère via `nixos-generate-config` s'il manque (jamais copié dans le dépôt ; échec s'il reste absent), applique la config NixOS de l'hôte (`nixos-rebuild` : SSH, pare-feu nftables, Caddy/TLS, Incus), installe `/etc/nixlab/caddy.env` (0600), `/etc/nixlab/age-recipient.pub` (0644, clé **publique** SSH de l'opérateur depuis `~/.config/nixlab/backup-recipient.pub` ou `NIXLAB_OPERATOR_PUBLIC_KEY_FILE`) et, s'il existe, `/etc/nixlab/backup.conf` (0640 root:wheel, cibles + rclone) depuis `~/.config/nixlab/` | `nixos-generate-config` et `nixos-rebuild` sur l'hôte ; `secrets/caddy.env` présent sur le poste ; sudo via tty ; fichier de sauvegarde optionnel (avertissement s'il manque) |
+| `host` | Vérifie `/etc/nixos/hardware-configuration.nix` et le génère via `nixos-generate-config` s'il manque (jamais copié dans le dépôt ; échec s'il reste absent), applique la config NixOS de l'hôte (`nixos-rebuild` : SSH, pare-feu nftables, Caddy/TLS, Incus, Tailscale), installe `/etc/nixlab/caddy.env` (0600), `/etc/nixlab/age-recipient.pub` (0644, clé **publique** SSH de l'opérateur depuis `~/.config/nixlab/backup-recipient.pub` ou `NIXLAB_OPERATOR_PUBLIC_KEY_FILE`), `/etc/nixlab/backup.conf` (0640 root:wheel, cibles + rclone) s'il existe et `/etc/nixlab/tailscale.authkey` (0600 root, clé brute sur une ligne) s'il existe, depuis `~/.config/nixlab/`. Si la clé Tailscale est présente, démarre `tailscaled`, `tailscaled-autoconnect.service` et `tailscaled-set.service` (nom `nixlab`, Tailscale SSH `--ssh`), puis exige `BackendState=Running` (bloquant, attente 120 s max) et avertit si l'IPv4 Tailscale diffère de `100.64.2.254` ; sans clé, ne touche pas à Tailscale | `nixos-generate-config` et `nixos-rebuild` sur l'hôte ; `secrets/caddy.env` présent sur le poste ; sudo via tty ; fichiers de sauvegarde et clé Tailscale optionnels |
 | `image` | Build tarball de `nixlab-base` (qui inclut `modules/container-base.nix`), compare SHA-256 avec l'image Incus, extrait `rootfs/` + import si changé | Nix sur l'hôte ; import = euid root (sudo) |
 | `instances` | Crée `vault-01` + volume `nixlab-vaultwarden` monté sur `/var/lib/vaultwarden` | Image `nixlab-nixos` importée |
 | `secrets` | Génère `ADMIN_TOKEN` aléatoire sur l'hôte (`~/.config/nixlab/vaultwarden.env`, 0600) et le pousse dans l'instance (0600) | Instance démarrée |
 | `configs` | Build toplevel `vault-01` (`nix build --impure`), `nix copy` de la clôture par SSH **via `admin`** (`ssh://admin@ip`, `NIX_SSHOPTS` fournit clé + port ; root SSH retiré), puis dans le conteneur `nix-env --profile /nix/var/nix/profiles/system --set "$toplevel"` (chaque déploiement = nouvelle génération de rollback), puis `switch-to-configuration` | Clés SSH conteneurs en place ; `admin` dans `trusted-users` ; secret déjà distribué |
-| `verify` | Contrôles **bloquants** : état systemd `vault-01` = `running`, `vaultwarden` et `caddy` actifs, Vaultwarden local joignable, TLS public validé **sans `-k`** (vault + incus), redirection HTTP 80→HTTPS = `301`, négatif `HOST_LAN_IP:8222` refusé, sauvegardes (minuteries actives, services non en échec, fraîcheur snapshot ≤ `maxSnapshotAgeSeconds` et de chaque cible active ≤ `maxArchiveAgeSeconds` via `/var/lib/nixlab/backup-state.env`, avertissement si aucun passage) ; liste des snapshots. Site IP interne (CA locale) **non** contrôlé | Déploiement effectué ; DNS public et certificats ACME valides |
-| `all` | Les six étapes dans l'ordre | Réservé à l'installation / déploiement complet |
+| `tailscale` | Installe `/etc/nixlab/tailscale.authkey` depuis `~/.config/nixlab/tailscale.authkey` si fournie (validation + 0600, écriture atomique), puis démarre `tailscaled`, `tailscaled-autoconnect.service` et `tailscaled-set.service` **sans rebuild**, attend `BackendState=Running` (120 s max, bloquant), applique le nom `nixlab` et active Tailscale SSH (`--ssh`) ; avertit si l'IPv4 Tailscale diffère de `100.64.2.254`. Ne touche ni aux conteneurs ni aux autres services. Sans clé (source ou `/etc`) : échec avec consigne | Configuration hôte déjà déployée (module `tailscale.nix`, unités `tailscaled-autoconnect.service` et `tailscaled-set.service` présentes) ; clé Tailscale sur l'hôte ou dans `~/.config/nixlab/` ; `jq` ; sudo via tty |
+| `verify` | Contrôles **bloquants** : état systemd `vault-01` = `running`, `vaultwarden` et `caddy` actifs, Vaultwarden local joignable, TLS public validé **sans `-k`** (vault + incus), redirection HTTP 80→HTTPS = `301`, négatif `HOST_LAN_IP:8222` refusé, **Tailscale si `/etc/nixlab/tailscale.authkey` est installé** (`tailscaled` actif et `BackendState=Running`, sinon ignoré ; avertit si l'IPv4 Tailscale diffère de `100.64.2.254`), sauvegardes (minuteries actives, services non en échec, fraîcheur snapshot ≤ `maxSnapshotAgeSeconds` et de chaque cible active ≤ `maxArchiveAgeSeconds` via `/var/lib/nixlab/backup-state.env`, avertissement si aucun passage) ; liste des snapshots. Site IP interne (CA locale) **non** contrôlé | Déploiement effectué ; DNS public et certificats ACME valides ; Tailscale connecté s'il est configuré |
+| `all` | Les six étapes dans l'ordre (`host` inclut Tailscale s'il est configuré) | Réservé à l'installation / déploiement complet |
 
 - `build-image.sh` n'a pas besoin d'être lancé séparément avant `all`.
 - Comportement idempotent visé : seconde exécution sans effet destructeur ;
@@ -447,6 +484,7 @@ Sous-commandes : `snapshot`, `list`, `export-daily`, `drill [snapshot]`,
 | Configuration sauvegardes distantes (identifiants rclone) | Poste de dev | `secrets/backup.conf` (ignoré Git, `pass` en clair) → `~/.config/nixlab/backup.conf` → `/etc/nixlab/backup.conf` (0640 root:wheel, `pass` obscurci, installé par `deploy.sh host`) | INI : blocs `[nom]` actifs = rclone + `path` + `day` ; `#` ignorés ; gabarit `secrets/backup.conf.example` (LAN seul actif, exemple kDrive WebDAV commenté avec mot de passe d'application) ; jamais dans Git ni les journaux |
 | Destinataire age (clé publique SSH opérateur, ou clé age1…) | Clé SSH du poste | `setup.ps1` copie la clé publique dans `~/.config/nixlab/backup-recipient.pub` → `/etc/nixlab/age-recipient.pub` (0644) par `deploy.sh host` (ou `NIXLAB_OPERATOR_PUBLIC_KEY_FILE` du clone) | Jamais dans Git ; fichier de destinataires age standard (clé SSH ou `age1…` par ligne) |
 | Clé privée de connexion SSH de l'opérateur (ou clé age dédiée) | `bootstrap-windows.ps1` (clé SSH du poste) | Poste opérateur + gestionnaire de mots de passe (escrow) ; **jamais sur l'hôte** | Une seule clé privée contrôle l'accès SSH et le déchiffrement des archives (`age -d -i <clé privée SSH>`) ; indispensable au PRA ; `age` n'utilise pas ssh-agent (fournir le fichier de clé privée) |
+| Clé d'authentification Tailscale (optionnelle) | Console d'administration Tailscale (clé pré-autorisée, réutilisable de préférence) | `secrets/tailscale.authkey` (ignoré Git, gabarit `secrets/tailscale.authkey.example`) → `~/.config/nixlab/tailscale.authkey` (0600, hôte) → `/etc/nixlab/tailscale.authkey` (0600 root, `deploy.sh host`/`tailscale`) | Une seule ligne brute `tskey-auth-…` ; jamais dans Git, le store Nix ni les journaux ; lue par `tailscaled-autoconnect.service` uniquement lors de l'enregistrement, pas à chaque connexion |
 
 - **Clé SSH opérateur réutilisée** : `age` supporte les clés SSH (`ssh-ed25519`,
   `ssh-rsa`) — chiffrement avec la clé publique, déchiffrement avec la clé privée.
@@ -454,6 +492,15 @@ Sous-commandes : `snapshot`, `list`, `export-daily`, `drill [snapshot]`,
   l'accès SSH et le déchiffrement des archives ; la conserver protégée dans le
   gestionnaire de mots de passe. Les clés SSH ne sont pas post-quantiques
   (avertissement `age` v1.4+) ; alternative : clé `age` dédiée.
+- **Clé Tailscale** : `tailscale up --auth-key` n'est appelé par le module nixpkgs
+  que lorsque `BackendState` vaut `NeedsLogin`, `NeedsMachineAuth` ou `Stopped` ;
+  une fois `Running`, l'état persistant de `tailscaled` suffit et la clé n'est plus
+  lue. Une clé à usage unique convient au premier enregistrement mais doit être
+  remplacée si l'état local de l'hôte est perdu ; une clé réutilisable et
+  pré-autorisée simplifie ce cas et évite une approbation manuelle. La clé expire
+  côté Tailscale (durée choisie à la création) : générer une nouvelle clé si une
+  ré-authentification est nécessaire. Ne jamais l'afficher (le script ne valide
+  que sa présence/forme).
 
 - L'état non secret des derniers succès (`LAST_SNAPSHOT_*`, `LAST_EXPORT_<NOM>_*`
   avec `<NOM>` = nom de cible en majuscules, `-` → `_`) est dans
@@ -466,7 +513,10 @@ Sous-commandes : `snapshot`, `list`, `export-daily`, `drill [snapshot]`,
 - `backup.conf` créé vide en 0640 root:wheel par tmpfiles ; `age-recipient.pub`
   en 0644 ; `deploy.sh host` installe `backup.conf` depuis `~/.config/nixlab/`
   s'il existe (sinon avertit : exports hors site en échec). `/etc/nixlab` 0755
-  pour la traversée par `deploy.sh verify`.
+  pour la traversée par `deploy.sh verify`. `tailscale.authkey` n'est pas créé par
+  tmpfiles : `deploy.sh host`/`tailscale` l'installe (0600 root, atomiquement)
+  seulement depuis `~/.config/nixlab/tailscale.authkey` si elle existe ; sans clé,
+  Tailscale reste simplement non connecté.
 - Le service Vaultwarden charge `/etc/nixlab/vaultwarden.env` ; des tmpfiles créent
   le fichier vide à permissions restreintes avant le démarrage.
 - Ne jamais committer les fichiers secrets ignorés, ne jamais les afficher dans les
@@ -491,7 +541,14 @@ Sous-commandes : `snapshot`, `list`, `export-daily`, `drill [snapshot]`,
    non interactive sans mot de passe. Crée le marqueur `.ssh/bootstrap-success`
    (bootstrap Windows OK ; ne prouve pas qu'un déploiement NixOS/Incus a eu lieu).
 3. Renseigner `secrets/caddy.env` (voir `secrets/caddy.env.example`).
-4. Pour les sauvegardes hors site : utiliser la clé SSH de connexion de l'opérateur
+4. (Optionnel) Pour Tailscale : créer une clé d'authentification dans la console
+   Tailscale (pré-autorisée et réutilisable de préférence ; une clé à usage
+   unique convient au premier enregistrement), copier
+   `secrets/tailscale.authkey.example` vers `secrets/tailscale.authkey` puis
+   remplacer le placeholder par la clé brute (les lignes `#` du gabarit sont
+   ignorées, une seule ligne de clé est acceptée). Sans ce fichier, Tailscale
+   n'est pas connecté et le setup n'est pas affecté.
+5. Pour les sauvegardes hors site : utiliser la clé SSH de connexion de l'opérateur
    (déjà en place), clé privée dans le gestionnaire de mots de passe. `setup.ps1`
    copie la clé publique dans `~/.config/nixlab/backup-recipient.pub` ;
    `deploy.sh host` l'installe dans `/etc/nixlab/age-recipient.pub` (ou clé
@@ -510,9 +567,10 @@ Sous-commandes : `snapshot`, `list`, `export-daily`, `drill [snapshot]`,
 
 `.\scripts\setup.ps1` exécute le parcours complet : bootstrap Windows, transfert
 de `connections.conf`, de la clé publique opérateur, de `caddy.env` et, s'il
-existe, `backup.conf` dans `~/.nixlab-setup` (0700, umask 077). Tous ces fichiers
-texte sont normalisés en LF (`sed 's/\r$//'`) avant leur `install` (modes
-600/644), puis `bootstrap-host.sh` et `deploy.sh all` sont lancés sur l'hôte.
+existent, `backup.conf` et `tailscale.authkey` dans `~/.nixlab-setup` (0700,
+umask 077). Tous ces fichiers texte sont normalisés en LF (`sed 's/\r$//'`) avant
+leur `install` (modes 600/644), puis `bootstrap-host.sh` et `deploy.sh all` sont
+lancés sur l'hôte.
 
 ### Cycle courant (changement de configuration)
 
@@ -534,6 +592,75 @@ manque, jamais copié dans le dépôt) puis `verify`. `modules/container-base.ni
 (image `nixlab-base` **et** `vault-01`) : `image` (ou `all`) puis `configs` ;
 `containers/vaultwarden/configuration.nix` : `configs` seul. Chaque `configs` crée
 une nouvelle génération `vault-01` (rollback manuel possible).
+
+### Tailscale (optionnel, au setup ou plus tard)
+
+- **Au setup** : déposer la clé brute dans `secrets/tailscale.authkey` avant
+  `.\scripts\setup.ps1` ; elle est transférée dans
+  `~/.config/nixlab/tailscale.authkey` (0600) sur l'hôte, puis
+  `deploy.sh host` l'installe dans `/etc/nixlab/tailscale.authkey` (0600) et
+  démarre la connexion non interactive.
+- **Plus tard, sans rebuild** (clone de l'hôte déjà à jour avec le module
+  `tailscale.nix`, donc après un premier `deploy.sh host`) : copier
+  `secrets/tailscale.authkey` sur l'hôte dans
+  `~/.config/nixlab/tailscale.authkey` (`chmod 600`), puis :
+
+```bash
+./scripts/deploy.sh tailscale
+./scripts/deploy.sh verify
+sudo tailscale status
+```
+
+  `deploy.sh tailscale` installe la clé si nécessaire (écriture atomique) et
+  démarre `tailscaled`, `tailscaled-autoconnect.service` et
+  `tailscaled-set.service` ; il échoue si la clé ou une unité amont manque. Si
+  le clone de l'hôte n'a pas encore la configuration Tailscale, lancer d'abord
+  `./scripts/deploy.sh host`.
+- **Nom et adresse** : le nom Tailscale/MagicDNS est forcé à `nixlab` par
+  `--hostname=nixlab` (`extraUpFlags` + `extraSetFlags` /
+  `tailscaled-set.service`). L'adresse IPv4 n'est pas choisie par l'hôte :
+  Tailscale l'attribue à l'enregistrement. Pour obtenir `100.64.2.254`, un
+  administrateur du tailnet la modifie dans la console Tailscale (Machines → …
+  → modifier l'IPv4 / IP pool, fonction beta), après le premier enregistrement.
+  `deploy.sh tailscale`, `deploy.sh host` et `verify` affichent l'adresse
+  actuelle et avertissent si elle diffère ; aucune commande de l'hôte ne peut
+  la forcer.
+- **Accès SSH via Tailscale** : `--ssh` est appliqué à l'enregistrement et par
+  `tailscaled-set.service`. Depuis une autre machine du tailnet :
+  `ssh admin@nixlab` (ou `ssh admin@100.64.2.254`). Le port 22 de l'IP Tailscale
+  est alors intercepté par Tailscale SSH, qui authentifie par identité du
+  tailnet ; l'OpenSSH par clés reste en place pour le LAN. L'autorisation vient
+  de la politique ACL du tailnet (section `ssh`) et, si elle est personnalisée,
+  d'un grant autorisant le port 22 : sans règle adaptée, la connexion est
+  refusée. Exemple de règle limitée à `admin` (adapter `src`/`dst` à la policy,
+  `autogroup:self` pour un appareil personnel non tagué) :
+
+```json
+"ssh": [
+  {
+    "action": "check",
+    "src": ["<ton-compte-tailnet>"],
+    "dst": ["autogroup:self"],
+    "users": ["admin"]
+  }
+]
+```
+
+  `action: "check"` demande une revalidation dans le navigateur ; `"accept"`
+  la supprime. La policy par défaut (si elle n'a jamais été modifiée) autorise
+  en check mode les appareils personnels pour `root` et non-root : la
+  restreindre à `users: ["admin"]` pour conserver l'invariant « admin seul ».
+  Les connexions SSH en cours vers l'IP Tailscale peuvent être coupées une
+  fois à l'activation de `--ssh`.
+- **Rotation** : remplacer `~/.config/nixlab/tailscale.authkey` sur l'hôte par
+  une nouvelle clé puis `./scripts/deploy.sh tailscale`. Si l'hôte est déjà
+  `Running`, l'ancienne clé n'est pas relue : pour forcer un ré-enregistrement,
+  faire `sudo tailscale logout` puis `./scripts/deploy.sh tailscale`.
+- **Désactiver** : `sudo tailscale logout` (retire l'hôte du tailnet), supprimer
+  `/etc/nixlab/tailscale.authkey` et `~/.config/nixlab/tailscale.authkey` ; le
+  démon reste installé mais non connecté et `tailscaled-autoconnect.service` est
+  sauté par `ConditionPathExists`. `sudo tailscale down` coupe seulement le
+  trafic sans retirer l'appareil.
 
 ### Sauvegardes et restauration (sur l'hôte)
 
@@ -599,6 +726,13 @@ l'étape `deploy.sh` correspondante pour reconstruire l'état sain depuis le dé
   de NOPASSWD pour `%wheel`, règle avec mot de passe conservée) ou `incus exec` ;
   la clé `admin` vaut root (risque accepté, encadré par le pare-feu
   source-gateway). Mot de passe `admin` hôte : `sudo` et console Proxmox/ttyS0.
+  Pour les connexions entrantes **depuis le tailnet** vers l'IP Tailscale,
+  Tailscale SSH (`--ssh`) intercepte le port 22 et authentifie par identité
+  selon l'ACL du tailnet, pas avec `sshd`/`authorized_keys` : la policy par
+  défaut autorise en check mode `root` et non-root pour ses propres appareils.
+  Pour conserver « `admin` seul, sans root » sur le tailnet, restreindre la
+  règle `ssh` à `users: ["admin"]` (et vérifier les grants du port 22), ou
+  désactiver `--ssh` ; l'OpenSSH sur le LAN reste clés uniquement/sans root.
 - **Pare-feu hôte et bridge** : `incusbr0` n'est **pas** une interface de
   confiance ; seules les règles *supplémentaires* limitées au bridge sont DNS
   (TCP/UDP 53) et DHCP (UDP 67) conteneurs → hôte. Ports globaux
@@ -607,6 +741,19 @@ l'étape `deploy.sh` correspondante pour reconstruire l'état sain depuis le dé
   Internet via NAT Incus (`ipv4.nat=true`). `checkReversePath=true` (strict) ;
   n'utiliser `"loose"` que pour un routage asymétrique (ex. Tailscale subnet
   router).
+- **Tailscale (optionnel)** : client simple uniquement (`useRoutingFeatures =
+  "none"`), pas de subnet router ni exit node ; `checkReversePath = true`
+  conservé et `--accept-dns=false` pour ne pas toucher au DNS
+  DHCP/NetworkManager. La clé reste hors dépôt (`/etc/nixlab/tailscale.authkey`,
+  0600), lue au runtime par le service (jamais `builtins.readFile`, jamais dans
+  le store) ; `tailscaled-autoconnect.service` reste conditionné par
+  `ConditionPathExists` pour qu'une absence de clé soit sans effet. `verify` ne
+  contrôle Tailscale que si la clé est installée. Nom Tailscale/MagicDNS
+  `nixlab` (`--hostname=nixlab` dans `extraUpFlags` et `extraSetFlags` ; les
+  services `tailscaled-autoconnect` et `tailscaled-set` sont conditionnés par
+  la clé). L'IPv4 `100.64.2.254` est une **cible documentée**, pas une valeur
+  imposée : Tailscale attribue l'adresse et seul un admin peut la changer dans
+  la console (IP pool, beta) ; `deploy.sh`/`verify` avertissent si elle diffère.
 - **TLS** : sites publics = ACME DNS-01, validés **sans `-k`** par `verify` ;
   site IP = `tls internal` via CA locale Caddy (racine
   `/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt`, 0600
@@ -755,6 +902,38 @@ l'étape `deploy.sh` correspondante pour reconstruire l'état sain depuis le dé
   `"loose"` que pour un routage asymétrique (ex. routeur de sous-réseau
   Tailscale, source `100.x` arrivant par le LAN, alors que `@admin` mentionne
   `100.64.0.0/10`) ; sinon les paquets sont abandonnés en prerouting.
+- Tailscale non interactif : `services.tailscale.authKeyFile` pointe sur
+  `/etc/nixlab/tailscale.authkey` par une **chaîne** (pas un chemin littéral
+  Nix) pour que la clé ne soit jamais copiée dans le store. Le service amont
+  boucle tant que `BackendState` n'est pas `Running` ; sans
+  `ConditionPathExists`, une absence de clé le laisserait en attente/échec.
+  Utiliser une clé pré-autorisée (sinon `NeedsMachineAuth` exige une action dans
+  la console) ; une clé à usage unique ne permet pas un ré-enregistrement après
+  perte de l'état local de `tailscaled`. Ne pas passer `useRoutingFeatures` à
+  `client`/`both` : le module nixpkgs forcerait alors `checkReversePath` à
+  `"loose"`.
+- Nom et IPv4 Tailscale : `--hostname=nixlab` dans `extraUpFlags`/`extraSetFlags`
+  est la seule façon de fixer le nom côté client ; `tailscaled-set.service`
+  réapplique le nom à chaud (nécessite d'ajouter `ConditionPathExists` à cette
+  unité aussi, sinon elle s'exécuterait sans clé). **Ne pas chercher de flag
+  `--ip` ou `--address`** : `tailscale up` n'offre aucun moyen de choisir son
+  adresse 100.x ; l'IPv4 100.64.2.254 se règle après enregistrement dans la
+  console Tailscale (édition de l'IPv4 / IP pool, beta). Un contrôle bloquant
+  de cette IPv4 casserait le setup automatique : `deploy.sh` se contente d'un
+  avertissement.
+- Tailscale SSH (`--ssh` dans `extraUpFlags`/`extraSetFlags`) : le port 22 de
+  l'IP Tailscale reçu depuis le tailnet est intercepté par Tailscale, pas par
+  `sshd` ; l'OpenSSH par clés reste valable pour le LAN. L'autorisation dépend
+  de la policy ACL du tailnet (bloc `ssh` ; grant port 22 si la policy est
+  personnalisée), **pas** de `authorized_keys` ni du pare-feu local. La policy
+  par défaut autorise en check mode `root` et non-root pour ses propres
+  appareils : sans règle `ssh` restreinte à `users: ["admin"]`, l'accès
+  Tailscale SSH ne respecte pas l'invariant « admin seul, sans root ». L'ACL
+  ne peut pas être modifiée par l'hôte ; elle se règle dans Access Controls
+  de la console. Activer `--ssh` peut couper les connexions SSH existantes
+  vers l'IP Tailscale (reconnecter une fois) ; ne pas retirer `--ssh` pour
+  corriger un refus ACL (le flux SSH par clés sur l'IP Tailscale serait alors
+  de nouveau traité par `sshd`).
 - `systemctl is-system-running` renvoie un code non nul dès que l'état n'est pas
   `running` (`degraded`, `starting`…) : sous `set -e`, capturer sortie **et**
   code sans interrompre le script, puis exiger la chaîne `running` ; ne pas
@@ -820,7 +999,8 @@ Après un déploiement explicitement demandé :
 ```bash
 ./scripts/deploy.sh verify
 # bloquant : état systemd running, vaultwarden/caddy actifs, TLS public sans -k,
-# redirection 301, négatif 8222, timers et fraîcheur ; site IP/CA non contrôlé
+# redirection 301, négatif 8222, timers et fraîcheur ; Tailscale si configuré ;
+# site IP/CA non contrôlé
 ```
 
 Nettoyage (hôte, sur demande explicite) :
@@ -877,6 +1057,25 @@ incus exec vault-01 -- curl -ksS --max-time 10 --resolve incus.<domaine>:8443:<H
 sudo cat /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt > /tmp/nixlab-caddy-root.crt
 curl --cacert /tmp/nixlab-caddy-root.crt -fsS --max-time 10 https://<HOST_LAN_IP>/ >/dev/null
 sudo ss -ltnp | grep ':8443'   # Caddy hostLanIp:8443 ; incusd 127.0.0.1:8443 uniquement
+```
+
+Contrôles Tailscale (hôte, uniquement si la clé est installée) :
+
+```bash
+sudo test -s /etc/nixlab/tailscale.authkey && systemctl is-active tailscaled
+sudo tailscale status --json --peers=false | jq -r .BackendState   # attendu : Running
+sudo tailscale status | head -n1   # nom attendu : nixlab
+sudo tailscale ip --4              # IPv4 souhaitée : 100.64.2.254 (avertissement seulement, non imposable par l'hôte)
+systemctl cat tailscaled-autoconnect.service | grep -F ConditionPathExists
+# attendu : ConditionPathExists=/etc/nixlab/tailscale.authkey
+systemctl cat tailscaled-set.service | grep -F -- '--ssh'
+# attendu : la ligne tailscale set … contient « --hostname=nixlab --ssh »
+systemctl cat tailscaled-set.service | grep -F ConditionPathExists
+# depuis une autre machine du tailnet (ACL « ssh » requise, idéalement users: ["admin"]) :
+ssh admin@nixlab              # ou ssh admin@100.64.2.254
+# activation/renouvellement sans rebuild après avoir déposé la clé sur l'hôte :
+./scripts/deploy.sh tailscale
+# après une nouvelle clé ou une perte d'état : sudo tailscale logout ; ./scripts/deploy.sh tailscale
 ```
 
 Fichier matériel (hôte uniquement, hors dépôt) :

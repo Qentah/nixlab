@@ -10,6 +10,7 @@ $repoDir = Split-Path -Parent $PSScriptRoot
 $connectionsPath = Join-Path $repoDir '.ssh\connections.conf'
 $caddyEnvPath = Join-Path $repoDir 'secrets\caddy.env'
 $backupConfPath = Join-Path $repoDir 'secrets\backup.conf'
+$tailscaleKeyPath = Join-Path $repoDir 'secrets\tailscale.authkey'
 $bootstrapPath = Join-Path $PSScriptRoot 'bootstrap-windows.ps1'
 
 function Read-ConnectionConfig([string]$Path) {
@@ -121,6 +122,28 @@ try {
         $backupFiles += @{ Local = $backupConfPath; StageFile = 'backup.conf' }
     }
 
+    # Tailscale (optionnel) : une seule ligne de clé brute, les lignes de
+    # commentaire (#) du gabarit sont ignorées. Une clé pré-autorisée (et
+    # réutilisable pour pouvoir réenregistrer l'hôte) est recommandée ; le
+    # fichier réel est ignoré par Git et jamais affiché.
+    $tailscaleKeyPresent = $false
+    if (Test-Path -LiteralPath $tailscaleKeyPath -PathType Leaf) {
+        if ((Get-Item -LiteralPath $tailscaleKeyPath).Length -eq 0) {
+            throw "secrets\tailscale.authkey est vide. Aucun secret n’a été affiché."
+        }
+        $tailscaleKeyLines = @(Get-Content -LiteralPath $tailscaleKeyPath |
+            ForEach-Object { $_.Trim() } |
+            Where-Object { $_ -and -not $_.StartsWith('#') })
+        if ($tailscaleKeyLines.Count -ne 1) {
+            throw "secrets\tailscale.authkey doit contenir une seule ligne de clé (les lignes commençant par # sont ignorées). Aucun secret n’a été affiché."
+        }
+        $tailscaleKey = $tailscaleKeyLines[0]
+        if ($tailscaleKey -cnotmatch '^tskey-auth-[A-Za-z0-9_-]+$' -or $tailscaleKey -match '(?i)remplacer-par') {
+            throw "secrets\tailscale.authkey n’est pas une clé d’authentification Tailscale valide (ligne tskey-auth-… attendue, sans placeholder). Aucun secret n’a été affiché."
+        }
+        $tailscaleKeyPresent = $true
+    }
+
     $cfg = Read-ConnectionConfig $connectionsPath
     foreach ($required in 'NIXLAB_SSH_HOST', 'NIXLAB_REMOTE_REPO_DIR', 'NIXLAB_GIT_REMOTE_URL') {
         if ([string]::IsNullOrWhiteSpace([string]$cfg[$required]) -or $cfg[$required] -match 'REMPLACER-PAR') {
@@ -142,7 +165,7 @@ try {
     $plan = @'
 Cette opération va :
   1. configurer et vérifier l'accès SSH Windows ;
-  2. transférer la clé publique opérateur, le secret Caddy et, s'il existe, backup.conf vers des emplacements privés hors du clone ;
+  2. transférer la clé publique opérateur, le secret Caddy et, s'ils existent, backup.conf et tailscale.authkey vers des emplacements privés hors du clone ;
   3. vérifier et mettre à jour le clone distant sans écraser ses changements ;
   4. exécuter bootstrap-host.sh puis deploy.sh all.
 Le dépôt local doit être propre, publié et synchronisé. Aucun secret ne sera affiché.
@@ -188,6 +211,7 @@ Le dépôt local doit être propre, publié et synchronisé. Aucun secret ne ser
     $stagePublicKey = "$stageDir/operator.pub"
     $stageCaddy = "$stageDir/caddy.env"
     $stageBackupConf = "$stageDir/backup.conf"
+    $stageTailscaleKey = "$stageDir/tailscale.authkey"
     $sshBase = @('-i', $identity, '-p', $sshPort, '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10')
     $scpBase = @('-i', $identity, '-P', $sshPort, '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10')
 
@@ -209,7 +233,8 @@ Le dépôt local doit être propre, publié et synchronisé. Aucun secret ne ser
 
     $createStage = "set -eu; umask 077; mkdir -p ~/$stageDir; chmod 700 ~/$stageDir"
     $stageBackupExtra = if ($backupFiles.Count -gt 0) { " ~/$stageBackupConf" } else { '' }
-    $cleanupRemote = "rm -f ~/$stageConfig ~/$stagePublicKey ~/$stageCaddy$stageBackupExtra; rmdir ~/$stageDir 2>/dev/null || true"
+    $stageTailscaleExtra = if ($tailscaleKeyPresent) { " ~/$stageTailscaleKey" } else { '' }
+    $cleanupRemote = "rm -f ~/$stageConfig ~/$stagePublicKey ~/$stageCaddy$stageBackupExtra$stageTailscaleExtra; rmdir ~/$stageDir 2>/dev/null || true"
     Invoke-Native -Executable $ssh -Arguments (@($sshBase) + @($target, $createStage)) -Failure 'Échec de la création du répertoire temporaire distant'
     try {
         Invoke-Native -Executable $scp -Arguments (@($scpBase) + @($connectionsPath, "${target}:$stageConfig")) -Failure 'Échec du transfert de la configuration SSH'
@@ -219,21 +244,25 @@ Le dépôt local doit être propre, publié et synchronisé. Aucun secret ne ser
         foreach ($file in $backupFiles) {
             Invoke-Native -Executable $scp -Arguments (@($scpBase) + @($file.Local, "${target}:$stageDir/$($file.StageFile)")) -Failure "Échec du transfert de $($file.StageFile)"
         }
+        if ($tailscaleKeyPresent) {
+            Invoke-Native -Executable $scp -Arguments (@($scpBase) + @($tailscaleKeyPath, "${target}:$stageTailscaleKey")) -Failure 'Échec du transfert de la clé Tailscale'
+        }
 
         $backupInstall = ''
         if ($backupFiles.Count -gt 0) {
             $backupInstall = "; install -m 600 ~/$stageBackupConf ~/.config/nixlab/backup.conf"
         }
+        $tailscaleInstall = if ($tailscaleKeyPresent) { "; install -m 600 ~/$stageTailscaleKey ~/.config/nixlab/tailscale.authkey" } else { '' }
         # Normaliser en LF TOUS les fichiers texte dans le répertoire de dépôt
         # privé (0700, umask 077) avant leur installation : connections.conf est
         # sourcé par Bash via lab.env, caddy.env est lu par systemd
         # (EnvironmentFile), la clé publique opérateur et backup.conf sont aussi
         # des fichiers texte. sed agit sur les octets sans modifier les
         # permissions ; les install qui suivent gardent les modes 600/644.
-        $normalizeStage = "sed -i 's/\r`$//' ~/$stageConfig ~/$stagePublicKey ~/$stageCaddy$stageBackupExtra"
+        $normalizeStage = "sed -i 's/\r`$//' ~/$stageConfig ~/$stagePublicKey ~/$stageCaddy$stageBackupExtra$stageTailscaleExtra"
         # Le résultat de dirname est entre guillemets (substitution de commande
         # protégée) pour qu'un chemin contenant des espaces reste un seul argument.
-        $prepareRemote = "set -eu; umask 077; $normalizeStage; mkdir -p $remoteRepoQ/.ssh `"`$(dirname $operatorKeyQ)`" ~/.config/nixlab; chmod 700 $remoteRepoQ/.ssh ~/.config/nixlab; install -m 600 ~/$stageConfig $remoteRepoQ/.ssh/connections.conf; install -m 644 ~/$stagePublicKey $operatorKeyQ; install -m 644 ~/$stagePublicKey ~/.config/nixlab/backup-recipient.pub; install -m 600 ~/$stageCaddy ~/.config/nixlab/caddy.env$backupInstall; rm -f ~/$stageConfig ~/$stagePublicKey ~/$stageCaddy$stageBackupExtra; rmdir ~/$stageDir"
+        $prepareRemote = "set -eu; umask 077; $normalizeStage; mkdir -p $remoteRepoQ/.ssh `"`$(dirname $operatorKeyQ)`" ~/.config/nixlab; chmod 700 $remoteRepoQ/.ssh ~/.config/nixlab; install -m 600 ~/$stageConfig $remoteRepoQ/.ssh/connections.conf; install -m 644 ~/$stagePublicKey $operatorKeyQ; install -m 644 ~/$stagePublicKey ~/.config/nixlab/backup-recipient.pub; install -m 600 ~/$stageCaddy ~/.config/nixlab/caddy.env$backupInstall$tailscaleInstall; rm -f ~/$stageConfig ~/$stagePublicKey ~/$stageCaddy$stageBackupExtra$stageTailscaleExtra; rmdir ~/$stageDir"
         Invoke-Native -Executable $ssh -Arguments (@($sshBase) + @($target, $prepareRemote)) -Failure 'Échec de la préparation des fichiers distants'
     } finally {
         & $ssh @($sshBase + @($target, $cleanupRemote)) 2>$null

@@ -16,6 +16,10 @@ secrets/*.env
 secrets/*.token
 secrets/*.conf
 
+# Clé d'authentification Tailscale : le fichier réel est ignoré, le gabarit
+# suivi secrets/tailscale.authkey.example ne correspond pas à ce motif.
+secrets/*.authkey
+
 # Cache de construction d'images Incus
 .cache/
 

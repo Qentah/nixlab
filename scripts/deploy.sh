@@ -7,6 +7,7 @@
 #   instances   : crée le volume/instance vault-01 depuis l image
 #   secrets     : génère sur l hôte et distribue le secret Vaultwarden
 #   configs     : déploie le toplevel vault-01 dans l instance
+#   tailscale   : installe la clé Tailscale optionnelle et connecte l'hôte (sans rebuild)
 #   verify      : vérifie le bout en bout (positif + négatif)
 #   all         : host + image + instances + secrets + configs + verify
 #
@@ -22,6 +23,109 @@ LOG_PREFIX="deploy:${STEP}"
 # Helpers partagés (log, die, require_cmd, instance_ready, wait_instance,
 # incus_instance_ip…) : scripts/lib.sh.
 . "${_SCRIPTS_DIR}/lib.sh"
+
+# ============================================================================
+# Tailscale optionnel (client simple). La clé d'authentification est un secret
+# hors dépôt, jamais dans le store Nix : seule sa présence est contrôlée ici.
+TAILSCALE_AUTHKEY_FILE="/etc/nixlab/tailscale.authkey"
+# Adresse IPv4 souhaitée. Elle n'est PAS imposable depuis l'hôte : Tailscale
+# attribue l'adresse à l'enregistrement et seul un administrateur du tailnet
+# peut la modifier dans la console (IP pool, beta). On avertit si elle diffère.
+TAILSCALE_DESIRED_IPV4="100.64.2.254"
+
+install_tailscale_authkey() {
+  local src="$HOME/.config/nixlab/tailscale.authkey" tmp
+  if [ -s "$src" ]; then
+    tmp="$(mktemp)"
+    if ! sed 's/\r$//' "$src" \
+      | awk '
+          NF {
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "")
+            if (substr($0, 1, 1) == "#") next
+            print
+            n++
+          }
+          END { exit (n == 1 ? 0 : 1) }
+        ' > "$tmp"; then
+      rm -f "$tmp"
+      die "clé Tailscale invalide dans $src : une seule ligne de clé brute (hors lignes de commentaire #) est attendue"
+    fi
+    if ! grep -Eq '^tskey-auth-[A-Za-z0-9_-]+$' "$tmp" || grep -Fqi 'remplacer-par' "$tmp"; then
+      rm -f "$tmp"
+      die "clé Tailscale invalide dans $src (format attendu : tskey-auth-…, sans placeholder)"
+    fi
+    sudo install -d -m 0755 /etc/nixlab
+    sudo install -m 0600 "$tmp" "$TAILSCALE_AUTHKEY_FILE.tmp"
+    sudo mv -f "$TAILSCALE_AUTHKEY_FILE.tmp" "$TAILSCALE_AUTHKEY_FILE"
+    rm -f "$tmp"
+    log "clé d'authentification Tailscale installée ($TAILSCALE_AUTHKEY_FILE, 0600)"
+  elif sudo test -s "$TAILSCALE_AUTHKEY_FILE"; then
+    log "clé d'authentification Tailscale déjà présente ($TAILSCALE_AUTHKEY_FILE)"
+  else
+    log "clé Tailscale absente : Tailscale non configuré (optionnel)"
+  fi
+}
+
+warn_if_tailscale_ipv4_differs() {
+  local ipv4=""
+  ipv4="$(sudo tailscale ip --4 2>/dev/null | head -n1 || true)"
+  if [ -z "$ipv4" ]; then
+    log_warn "adresse IPv4 Tailscale introuvable (tailscale ip --4)"
+  elif [ "$ipv4" = "$TAILSCALE_DESIRED_IPV4" ]; then
+    log "adresse IPv4 Tailscale : $ipv4"
+  else
+    log_warn "adresse IPv4 Tailscale actuelle : $ipv4 (souhaitée : $TAILSCALE_DESIRED_IPV4) — l'hôte ne peut pas l'imposer ; la modifier dans la console d'administration Tailscale (modifier l'IPv4 / IP pool, beta)"
+  fi
+}
+
+# Attend BackendState=Running (même sonde que tailscaled-autoconnect.service).
+wait_tailscale_running() {
+  local timeout="${1:-120}" waited=0 json state=""
+  while [ "$waited" -lt "$timeout" ]; do
+    json="$(sudo tailscale status --json --peers=false 2>/dev/null || true)"
+    state="$(printf '%s\n' "$json" | jq -r '.BackendState // empty' 2>/dev/null || true)"
+    if [ "$state" = "Running" ]; then
+      return 0
+    fi
+    sleep 2
+    waited=$((waited + 2))
+  done
+  return 1
+}
+
+# Sans clé : succès immédiat, aucun échec (le service amont est sauté par sa
+# condition). Avec clé : démarre tailscaled + tailscaled-autoconnect et attend
+# Running. Retourne 1 si la connexion demandée n'aboutit pas.
+connect_tailscale() {
+  local timeout="${1:-120}"
+  if ! sudo test -s "$TAILSCALE_AUTHKEY_FILE"; then
+    log "clé Tailscale absente : pas de connexion (optionnel)"
+    return 0
+  fi
+  require_cmd jq
+  systemctl cat tailscaled-autoconnect.service >/dev/null 2>&1 \
+    || { log_warn "unité tailscaled-autoconnect absente : déployer d'abord la configuration hôte (./scripts/deploy.sh host)"; return 1; }
+  systemctl cat tailscaled-set.service >/dev/null 2>&1 \
+    || { log_warn "unité tailscaled-set absente : déployer d'abord la configuration hôte (./scripts/deploy.sh host)"; return 1; }
+  sudo systemctl start tailscaled.service \
+    || { log_warn "échec du démarrage de tailscaled.service"; return 1; }
+  # --no-block : la boucle notify de tailscaled-autoconnect peut durer ; c'est
+  # wait_tailscale_running qui borne l'attente.
+  sudo systemctl start --no-block tailscaled-autoconnect.service \
+    || { log_warn "échec du démarrage de tailscaled-autoconnect.service"; return 1; }
+  if wait_tailscale_running "$timeout"; then
+    log "Tailscale connecté (BackendState=Running)"
+    # Le nom « nixlab » est appliqué par tailscaled-set.service (extraSetFlags
+    # de tailscale.nix). Le démarrer explicitement garantit qu'un appareil déjà
+    # enregistré (BackendState=Running) est renommé sans attendre un reboot.
+    sudo systemctl start tailscaled-set.service \
+      || { log_warn "échec de tailscaled-set.service (nom Tailscale « nixlab »)"; return 1; }
+    warn_if_tailscale_ipv4_differs
+    return 0
+  fi
+  log_warn "Tailscale non connecté après ${timeout}s — voir « journalctl -u tailscaled-autoconnect -u tailscaled » et « sudo tailscale status »"
+  return 1
+}
 
 # ============================================================================
 step_host() {
@@ -128,6 +232,11 @@ step_host() {
     log_warn "clé publique SSH opérateur absente : les exports hors site échoueront tant que /etc/nixlab/age-recipient.pub n'est pas provisionné"
   fi
 
+  # Tailscale optionnel : la clé doit être installée avant le switch pour que
+  # l'activation puisse démarrer tailscaled-autoconnect. Sans clé, on ne touche
+  # à rien (le service amont est neutralisé par ConditionPathExists).
+  install_tailscale_authkey
+
   log "nixos-rebuild switch --flake .#homelab-01 (réseau par DHCP)…"
   sudo env NIXLAB_SSH_HOST="$NIXLAB_SSH_HOST" nixos-rebuild switch --impure --flake "$REPO_DIR#homelab-01"
 
@@ -135,7 +244,25 @@ step_host() {
     die "l'adresse $NIXLAB_SSH_HOST n'est pas présente localement après le switch DHCP ; vérifier la réservation DHCP"
   fi
 
+  # Le switch ne redémarre pas forcément tailscaled (unité inchangée) : on
+  # déclenche explicitement l'autoconnexion si une clé est installée. Un échec
+  # ici est bloquant : la clé a été fournie, Tailscale doit être opérationnel.
+  connect_tailscale 120 \
+    || die "Tailscale est configuré (clé présente) mais n'est pas connecté — voir « journalctl -u tailscaled-autoconnect -u tailscaled » puis relancer « ./scripts/deploy.sh tailscale »"
+
   log "hôte déployé."
+}
+
+# ============================================================================
+# Active ou renouvelle Tailscale sans reconstruire la configuration NixOS :
+# la configuration hôte (module tailscale.nix) doit déjà avoir été déployée.
+step_tailscale() {
+  install_tailscale_authkey
+  sudo test -s "$TAILSCALE_AUTHKEY_FILE" \
+    || die "aucune clé Tailscale : déposer ~/.config/nixlab/tailscale.authkey (0600, une ligne tskey-auth-…) sur l'hôte puis relancer deploy.sh tailscale"
+  connect_tailscale 120 \
+    || die "Tailscale n'est pas connecté — voir « journalctl -u tailscaled-autoconnect -u tailscaled » ; si l'unité est absente, déployer d'abord la configuration hôte (deploy.sh host)"
+  log "Tailscale connecté."
 }
 
 # ============================================================================
@@ -319,6 +446,20 @@ step_verify() {
   fi
   log "OK : caddy actif sur l hôte"
 
+  # --- Tailscale optionnel : bloquant uniquement si une clé est installée ---
+  if sudo test -s "$TAILSCALE_AUTHKEY_FILE"; then
+    log "Tailscale configuré : contrôle du client…"
+    systemctl is-active --quiet tailscaled \
+      || die "service tailscaled inactif alors que $TAILSCALE_AUTHKEY_FILE est installé"
+    local tailscale_json tailscale_state=""
+    tailscale_json="$(sudo tailscale status --json --peers=false 2>/dev/null || true)"
+    tailscale_state="$(printf '%s\n' "$tailscale_json" | jq -r '.BackendState // empty' 2>/dev/null || true)"
+    [ "$tailscale_state" = "Running" ] \
+      || die "Tailscale non connecté (BackendState=${tailscale_state:-inconnu}) — voir « journalctl -u tailscaled-autoconnect -u tailscaled » puis relancer « ./scripts/deploy.sh tailscale »"
+    log "OK : Tailscale connecté (BackendState=Running)"
+    warn_if_tailscale_ipv4_differs
+  fi
+
   # --- Sauvegardes : contrôles bloquants (minuteries, échecs, fraîcheur) ---
   log "sauvegardes Vaultwarden : contrôles bloquants (minuteries + fraîcheur)…"
   for unit in nixlab-vault-snapshot.timer nixlab-vault-export.timer; do
@@ -476,6 +617,7 @@ case "$STEP" in
   instances) step_instances ;;
   configs)   step_configs ;;
   secrets)   step_secrets ;;
+  tailscale) step_tailscale ;;
   verify)    step_verify ;;
   all)       step_all ;;
   help|*)
@@ -487,6 +629,7 @@ Usage : scripts/deploy.sh <étape>
   instances   crée vault-01 + volume Vaultwarden
   secrets     génère/distribue les secrets chiffrés
   configs     déploie les toplevels dans les instances
+  tailscale   installe la clé Tailscale si fournie et connecte l'hôte (sans rebuild)
   verify      vérifie le bout en bout (positif + négatif)
   all         enchaîne toutes les étapes (installation / déploiement complet)
 
