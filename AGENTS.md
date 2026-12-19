@@ -186,10 +186,14 @@ Poste opérateur (Windows)
   `nixlab-vaultwarden-full-<AAAAMMJJ>.tar.zst.age` + `.sha256` par `rclone`
   (`.part` puis renommage) vers chaque cible active de `/etc/nixlab/backup.conf`
   (INI : bloc `[nom]` non commenté = rclone + `path` + `day` ; `#` ignorés ; ex.
-  `[lan]` SMB3 day=7, `[webdav]` commenté par défaut ; ajouter/modifier/supprimer
-  = éditer `~/.config/nixlab/backup.conf` puis `deploy.sh host`, `pass` en clair
-  obscurci par `rclone obscure`). Chaque cible est tentée indépendamment ; aucune
-  purge avant upload OK et seulement des `${FULL_PREFIX}-<date>.tar.zst.age` ;
+  `[lan]` SMB3 day=7, `[kdrive]` WebDAV Infomaniak commenté par défaut
+  (`url = https://<IDkDrive>.connect.kdrive.infomaniak.com`, `vendor = other`,
+  `user` = e-mail du compte, `pass` = mot de passe d'application — code
+  d'application — à générer dans le Manager Infomaniak) ; ajouter/modifier/
+  supprimer = éditer `~/.config/nixlab/backup.conf` puis `deploy.sh host`,
+  `pass` en clair obscurci par `rclone obscure`). Chaque cible est tentée
+  indépendamment ; aucune purge avant upload OK et seulement des
+  `${FULL_PREFIX}-<date>.tar.zst.age` ;
   derniers succès dans `/var/lib/nixlab/backup-state.env` (état non secret,
   atomique).
 - **Restauration** : `nixlab-vault-backup drill [snapshot]` (non destructif :
@@ -325,7 +329,7 @@ scripts/setup.ps1                  Parcours PowerShell de préparation + déploi
 scripts/bootstrap-windows.ps1      Bootstrap Windows : clone distant (dirname quoté), clé Ed25519, ajout sûr dans authorized_keys (saut de ligne), alias ssh nixlab
 scripts/provision-ssh.sh           Provisionnement des paramètres SSH et de la clé publique
 secrets/caddy.env.example          Exemple sans secret du token DNS Caddy
-secrets/backup.conf.example        Gabarit INI unique : blocs [nom] (rclone + path + day ; pass en clair, LAN seul par défaut, WebDAV commenté)
+secrets/backup.conf.example        Gabarit INI unique : blocs [nom] (rclone + path + day ; pass en clair ; LAN actif, exemple kDrive WebDAV commenté avec mot de passe d'application)
 .ssh/connections.conf.example      Modèle des paramètres SSH locaux (ignoré par Git)
 quality/                           Dossier local ignoré Git — exclu de l'analyse agent (§2) sauf demande explicite
 reference_docs/                    Dossier local ignoré Git — exclu de l'analyse agent (§2) sauf demande explicite
@@ -440,7 +444,7 @@ Sous-commandes : `snapshot`, `list`, `export-daily`, `drill [snapshot]`,
 | Token DNS Caddy | Poste de dev | `secrets/caddy.env` (ignoré Git) → `~/.config/nixlab/caddy.env` (hôte) → `/etc/nixlab/caddy.env` (0600) | Sans ce fichier, le setup s'arrête avant déploiement complet |
 | `ADMIN_TOKEN` Vaultwarden | Généré sur l'hôte au premier passage | `~/.config/nixlab/vaultwarden.env` (0600) → instance `/etc/nixlab/vaultwarden.env` (0600) | Stable entre redéploiements ; rotation = remplacer le fichier + redistribuer |
 | Clé SSH conteneurs | `bootstrap-host.sh` | `.ssh/` du poste ; clé publique agrégée via `NIXLAB_AUTHORIZED_KEYS_FILE` / `NIXLAB_CONTAINER_SSH_PUBLIC_KEY_FILE` | Builds conteneur en `--impure` (lecture du fichier à l'évaluation) |
-| Configuration sauvegardes distantes (identifiants rclone) | Poste de dev | `secrets/backup.conf` (ignoré Git, `pass` en clair) → `~/.config/nixlab/backup.conf` → `/etc/nixlab/backup.conf` (0640 root:wheel, `pass` obscurci, installé par `deploy.sh host`) | INI : blocs `[nom]` actifs = rclone + `path` + `day` ; `#` ignorés ; gabarit `secrets/backup.conf.example` (LAN seul, WebDAV commenté) ; jamais dans Git ni les journaux |
+| Configuration sauvegardes distantes (identifiants rclone) | Poste de dev | `secrets/backup.conf` (ignoré Git, `pass` en clair) → `~/.config/nixlab/backup.conf` → `/etc/nixlab/backup.conf` (0640 root:wheel, `pass` obscurci, installé par `deploy.sh host`) | INI : blocs `[nom]` actifs = rclone + `path` + `day` ; `#` ignorés ; gabarit `secrets/backup.conf.example` (LAN seul actif, exemple kDrive WebDAV commenté avec mot de passe d'application) ; jamais dans Git ni les journaux |
 | Destinataire age (clé publique SSH opérateur, ou clé age1…) | Clé SSH du poste | `setup.ps1` copie la clé publique dans `~/.config/nixlab/backup-recipient.pub` → `/etc/nixlab/age-recipient.pub` (0644) par `deploy.sh host` (ou `NIXLAB_OPERATOR_PUBLIC_KEY_FILE` du clone) | Jamais dans Git ; fichier de destinataires age standard (clé SSH ou `age1…` par ligne) |
 | Clé privée de connexion SSH de l'opérateur (ou clé age dédiée) | `bootstrap-windows.ps1` (clé SSH du poste) | Poste opérateur + gestionnaire de mots de passe (escrow) ; **jamais sur l'hôte** | Une seule clé privée contrôle l'accès SSH et le déchiffrement des archives (`age -d -i <clé privée SSH>`) ; indispensable au PRA ; `age` n'utilise pas ssh-agent (fournir le fichier de clé privée) |
 
@@ -495,8 +499,14 @@ Sous-commandes : `snapshot`, `list`, `export-daily`, `drill [snapshot]`,
    `secrets/backup.conf.example`) : bloc `[nom]` = rclone + `path` + `day`, `pass`
    en clair dans la source (obscurci par `rclone obscure` à `deploy.sh host`) ;
    `setup.ps1` le transfère, sinon copier dans `~/.config/nixlab/backup.conf`
-   (0600). Ajout/modification/suppression : éditer `~/.config/nixlab/backup.conf`
-   sur l'hôte puis `deploy.sh host` (§4, §8).
+   (0600). Pour kDrive/WebDAV, l'URL est
+   `https://<IDkDrive>.connect.kdrive.infomaniak.com` (ID = nombre après
+   `/drive/` dans l'URL kDrive), avec `vendor = other`, l'e-mail du compte comme
+   `user` et un **mot de passe d'application** (code d'application) Infomaniak
+   comme `pass` — le mot de passe du compte ne convient pas ; le générer dans
+   le Manager puis le révoquer s'il devient inutile. Ajout/modification/
+   suppression : éditer `~/.config/nixlab/backup.conf` sur l'hôte puis
+   `deploy.sh host` (§4, §8).
 
 `.\scripts\setup.ps1` exécute le parcours complet : bootstrap Windows, transfert
 de `connections.conf`, de la clé publique opérateur, de `caddy.env` et, s'il
