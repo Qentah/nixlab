@@ -260,7 +260,8 @@ Poste opérateur (Windows)
   sans `nix eval` au runtime). Aucune valeur de seuil n'est recopiée dans les
   scripts : elles viennent de `nixlab.health.*`.
 - **Contrôle léger** (`nixlab-health`, `nixlab-health.timer` toutes les 15 min
-  par défaut, `nixlab.health.schedule` = `*:0/15`, sans
+  par défaut, `nixlab.health.schedule` = `*:3/15` — décalé à :03/:18/:33/:48
+  pour ne jamais croiser la fenêtre froide du snapshot horaire de :00, sans
   rattrapage au boot) : état systemd de `vault-01` = `running`, `vaultwarden` et
   `caddy` actifs, Tailscale s'il est configuré ; `incusd` n'écoute que sur le
   loopback (`ss -ltnp`, sockets du seul processus `incusd`, Caddy partage le
@@ -328,9 +329,10 @@ Poste opérateur (Windows)
   locale n'est possible). Le contrôle léger vérifie aussi la fraîcheur de
   `nixlab-health.timer` (≤ `lightMaxAgeSeconds`, 2700 s) et de
   `nixlab-health-deep.timer` (≤ `deepMaxAgeSeconds`, 648000 s), ainsi que
-  l'existence d'un contrôle approfondi réussi récent : `LAST_DEEP_OK_EPOCH`
-  est enregistré dans `/var/lib/nixlab/health-state.env` après un `--deep` sans
-  avertissement ; tant qu'aucun succès n'est enregistré, la grâce
+  l'existence d'un contrôle approfondi terminé sans échec récent :
+  `LAST_DEEP_OK_EPOCH` est enregistré dans `/var/lib/nixlab/health-state.env`
+  après tout `--deep` arrivé au bout (code 0 **ou** 2 avertissements) ; tant
+  qu'aucun succès n'est enregistré, la grâce
   `MISSING_DEEP_OK_SINCE` (même seuil) laisse passer puis échoue. Les succès
   des sauvegardes restent contrôlés par leur état (`LAST_SNAPSHOT_EPOCH`,
   `LAST_EXPORT_*`) ; `verify` exécute aussi ces contrôles de tâches planifiées.
@@ -339,7 +341,12 @@ Poste opérateur (Windows)
   proche de l'expiration) ; 0 aussi si le verrou est déjà tenu (contrôle
   ignoré volontairement) ; systemd marque le service en échec pour 1 comme
   pour 2, le journal donne le détail (`journalctl -u nixlab-health` ou
-  `-u nixlab-health-deep`). `deploy.sh verify` partage les mêmes sondes et
+  `-u nixlab-health-deep`). Un `nixlab-health-deep.service` en `exit-code 2`
+  (avertissement) n'est **pas** un échec pour le contrôle léger : il est
+  ignoré comme échec bloquant (l'alerte dédiée du deep est émise par son
+  `OnFailure`, et les seuils restent contrôlés à chaque tick léger). Sans cette
+  distinction, un avertissement disque faisait échouer tous les ticks légers
+  pendant une semaine. `deploy.sh verify` partage les mêmes sondes et
   reste bloquant sur les échecs ; les avertissements n'y échouent pas le
   déploiement. Les unités ne sont pas activées par `deploy.sh host` au-delà de
   ce que fait `nixos-rebuild switch` (timers `wantedBy = timers.target`).
@@ -500,7 +507,7 @@ modules/common.nix (nixlab.*)
 | `backup.localKeep` | `168` (7 j × 24 h) |
 | `backup.dailySchedule` | `*-*-* 02:15:00` (OnCalendar systemd, heure locale) |
 | `backup.maxSnapshotAgeSeconds` / `backup.maxArchiveAgeSeconds` | `7200` (2 h) / `93600` (26 h) |
-| `health.schedule` / `health.deepSchedule` | `*:0/15` (toutes les 15 min) / `Sun *-*-* 03:37:00` (dimanche, heure locale) |
+| `health.schedule` / `health.deepSchedule` | `*:3/15` (toutes les 15 min à :03/:18/:33/:48, hors fenêtre froide du snapshot de :00) / `Sun *-*-* 03:37:00` (dimanche, heure locale) |
 | `health.lightMaxAgeSeconds` / `health.deepMaxAgeSeconds` | `2700` (45 min, 3 ticks) / `648000` (7,5 j) : âge maximal toléré de la dernière activité des minuteries de santé |
 | `health.watchdogMaxAgeSeconds` | `1200` (20 min, 4 ticks du watchdog de 5 min) |
 | `health.diskWarnPercent` / `health.diskCriticalPercent` | `80` / `90` (% d'occupation ; avertissement / bloquant) |
@@ -685,7 +692,7 @@ d'exploitation :
   détient déjà, elle est ignorée avec le code 0 et le message « contrôle
   ignoré sans échec ».
 - `nixlab-health.timer` déclenche le léger selon `cfg.health.schedule`
-  (`*:0/15` par défaut, `Persistent = false`, `AccuracySec = 1min`) ;
+  (`*:3/15` par défaut, `Persistent = false`, `AccuracySec = 1min`) ;
   `nixlab-health-deep.timer` déclenche l'approfondi selon
   `cfg.health.deepSchedule` (`Sun *-*-* 03:37:00` par défaut,
   `Persistent = true`). Les services sont `Type=oneshot` (`Nice=10`,
@@ -710,8 +717,8 @@ d'exploitation :
   root:root par tmpfiles, mis à jour atomiquement par `scripts/health.sh`
   (`mkdir`/`tee`/`chmod`/`mv` via `sudo` quand `verify` tourne en `admin`) ;
   contient les horodatages `MISSING_*_SINCE` (dont `MISSING_DEEP_OK_SINCE`) et
-  `LAST_DEEP_OK_EPOCH`, écrit après un contrôle approfondi réussi sans
-  avertissement (efface `MISSING_DEEP_OK_SINCE`).
+  `LAST_DEEP_OK_EPOCH`, écrit après un contrôle approfondi terminé sans échec
+  (code 0 ou 2 avertissements ; efface `MISSING_DEEP_OK_SINCE`).
 - Verrou `/var/lib/nixlab/health.lock` : fichier vide persistant 0644 root:root
   créé par tmpfiles, jamais remplacé (inode stable) ; ouvert en lecture seule
   par `exec {fd}<` et verrouillé exclusivement via `flock` (util-linux). Le
@@ -721,8 +728,12 @@ d'exploitation :
 - Diagnostic : `systemctl status nixlab-health.service nixlab-health-deep.service nixlab-schedule-watchdog.service`,
   `journalctl -u nixlab-health -u nixlab-health-deep -u nixlab-schedule-watchdog`,
   `systemctl list-timers 'nixlab-*'`.
-  Un code 2 (avertissement) marque aussi le service en échec jusqu'au prochain
-  succès ; `deploy.sh verify` n'échoue pas sur ces avertissements.
+  Un code 2 (avertissement) marque aussi le service oneshot `failed` côté
+  systemd jusqu'à son prochain succès ; `deploy.sh verify` n'échoue pas sur ces
+  avertissements, et le léger ignore un deep en `exit-code 2` comme décrit en
+  §4. Après correction de la cause d'un avertissement, `systemctl reset-failed
+  nixlab-health-deep.service` enlève l'état `failed` résiduel sans attendre le
+  prochain lundi.
 
 ---
 
@@ -1139,7 +1150,7 @@ l'étape `deploy.sh` correspondante pour reconstruire l'état sain depuis le dé
 - **Santé** : `scripts/health.sh` est l'unique définition des sondes partagées
   `verify`/`nixlab-health` ; seuils et planifications dans `nixlab.health.*`
   (jamais recopiés dans les scripts) ; `nixlab-health` léger toutes les 15 min
-  (`*:0/15`, sans rattrapage), approfondi hebdomadaire (`Sun *-*-* 03:37:00`,
+  (`*:3/15`, décalé de la fenêtre froide du snapshot de :00, sans rattrapage), approfondi hebdomadaire (`Sun *-*-* 03:37:00`,
   `Persistent`) ; verrou `flock` exclusif unique `/var/lib/nixlab/health.lock`
   (léger/approfondi/manuel : non bloquant, ignoré code 0 si déjà tenu ;
   `verify` : attente 30 s puis échec) sérialisant aussi les accès à
@@ -1353,6 +1364,31 @@ l'étape `deploy.sh` correspondante pour reconstruire l'état sain depuis le dé
   l'instance soit arrêtée (volume non utilisé) → `restore` arrête `vault-01`,
   restaure, redémarre et vérifie le HTTP local ; si la restauration échoue,
   l'instance reste arrêtée (erreur visible, aucun redémarrage automatique).
+- **Ne jamais planifier la sonde de santé légère à :00** : le snapshot froid
+  horaire (`nixlab-vault-snapshot.timer`, `OnCalendar=hourly`,
+  `AccuracySec=1min`) arrête Vaultwarden quelques secondes à :00 (observé
+  02:00:04–02:00:09 et 03:00:22–03:00:28). Une sonde lancée en même temps reçoit
+  un `502` transitoire sur `https://vault.nixlab.qenta.fr:443` et déclenche une
+  fausse alerte « Caddy inaccessible ». Défaut corrigé : `health.schedule` =
+  `*:3/15` (:03/:18/:33/:48), après la fenêtre froide même avec le retard
+  `AccuracySec` du snapshot ; le watchdog reste à `*:2/5`.
+- **Un code 2 d'avertissement n'est pas un échec en cascade** :
+  `nixlab-health-deep.service` sort en code 2 quand un seuil d'avertissement est
+  franchi (ex. `/` à 81 % ≥ 80 %) ; systemd marque alors le oneshot `failed`
+  jusqu'à son prochain succès (une semaine). Le contrôle léger doit ignorer ce
+  `exit-code 2` (sinon chaque tick de 15 min échoue sur « dernière exécution
+  planifiée en échec » et alerte en boucle après le cooldown de 6 h) ; il
+  enregistre aussi `LAST_DEEP_OK_EPOCH` pour un deep terminé en code 2, la tâche
+  s'étant bien exécutée. Après correction de la cause, `systemctl reset-failed
+  nixlab-health-deep.service` nettoie l'état `failed` résiduel.
+- **Espace disque après des déploiements répétés** : chaque `deploy.sh host`
+  crée une génération NixOS (et des chemins de store) ; le disque hôte de 32 G
+  est passé de 76 % à 81 % après une série de rebuilds le 2026-12-20 (alerte
+  disque réelle, pas un faux positif). Lancer `./scripts/cleanup.sh --dry-run`
+  puis `./scripts/cleanup.sh` (garde courant + précédent, GC du store) après une
+  rafale de déploiements ; ne pas relever `diskWarnPercent` pour masquer.
+  Le 2026-12-20, le nettoyage a supprimé les générations 8 à 14, une image Incus
+  temporaire et les caches avant GC.
 
 ---
 

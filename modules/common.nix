@@ -188,10 +188,13 @@ in
     health = {
       schedule = lib.mkOption {
         type = lib.types.str;
-        default = "*:0/15";
+        default = "*:3/15";
         description = ''
           Expression OnCalendar systemd du contrôle de santé léger
-          (défaut : toutes les 15 minutes).
+          (défaut : toutes les 15 minutes à :03, :18, :33 et :48). Le décalage
+          à la minute 3 évite la fenêtre froide du snapshot horaire, déclenché
+          à :00 avec AccuracySec=1min et qui arrête brièvement Vaultwarden
+          (sinon une sonde de santé concurrente reçoit un 502 transitoire).
         '';
       };
       deepSchedule = lib.mkOption {

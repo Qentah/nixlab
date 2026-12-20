@@ -553,6 +553,16 @@ health_check_scheduled_tasks() { # [deep_en_cours=0|1]
   done
   for unit in nixlab-health-deep.service nixlab-vault-snapshot.service nixlab-vault-export.service; do
     if systemctl is-failed --quiet "$unit"; then
+      # Code 2 = avertissement (le service reste « failed » côté systemd tant
+      # qu'il n'a pas réussi) : l'alerte dédiée au contrôle approfondi est déjà
+      # émise par son OnFailure, et les seuils (capacité, TLS) sont contrôlés à
+      # chaque tick léger. Ne pas transformer cet avertissement en échec
+      # bloquant qui condamnerait tous les ticks légers suivants.
+      if [ "$unit" = "nixlab-health-deep.service" ] \
+        && [ "$(systemctl show "$unit" -p ExecMainStatus --value 2>/dev/null || true)" = "2" ]; then
+        log "OK avec avertissements : dernier contrôle approfondi terminé avec le code 2 (alerte dédiée, pas un échec)"
+        continue
+      fi
       die "dernière exécution planifiée en échec : $unit (journalctl -u $unit)"
     fi
   done
@@ -709,7 +719,10 @@ nixlab_health_main() {
   if [ "$deep" -eq 1 ]; then
     health_check_deep
   fi
-  if [ "$HEALTH_WARNINGS" -eq 0 ] && [ "$deep" -eq 1 ]; then
+  # Un code 2 est un contrôle approfondi terminé avec avertissements : la
+  # tâche s'est bien exécutée, on enregistre sa date de dernier succès pour ne
+  # pas la déclarer « manquée » après deepMaxAgeSeconds.
+  if [ "$deep" -eq 1 ]; then
     _health_state_set LAST_DEEP_OK_EPOCH "$(date -u +%s)"
     _health_missing_clear MISSING_DEEP_OK_SINCE
   fi
