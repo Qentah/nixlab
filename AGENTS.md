@@ -799,15 +799,16 @@ unité de sortie `nixlab-notify@.service`, test manuel
   notification.
 - Diagnostic : `systemctl status nixlab-event-relay.service
   nixlab-notify.socket`, `journalctl -u nixlab-event-relay -u
-  'nixlab-notify@*'`, `ls -la /var/lib/nixlab-events/inbox` (les fichiers
-  en attente y restent visibles), `cat /var/lib/nixlab-event-relay/relay-state.env`.
+  'nixlab-notify@*'`, `sudo ls -la /var/lib/nixlab-events/inbox` (les fichiers
+  en attente y restent visibles ; le dossier est 2770 root:nixlab-events, donc
+  inspection en `sudo`), `sudo cat /var/lib/nixlab-event-relay/relay-state.env`.
 - Test : `bash tests/events-journal.sh` sur l'hôte (doublures `socat`/`curl`,
   aucun envoi réel) ; sur l'hôte déployé, `sudo nixlab-event publish test.ok
   nixlab-event.service` puis vérifier l'archive et
   `sudo systemd-run --wait --unit=nixlab-test
   --property=OnFailure=nixlab-event-trap@nixlab-test.service.service
   --property=Type=oneshot /run/current-system/sw/bin/false` (le trap publie
-  `unit.failed`, le relais notifie après cooldown ; vérifier `ls
+  `unit.failed`, le relais notifie après cooldown ; vérifier `sudo ls
   /var/lib/nixlab-events/archive` puis `sudo systemctl reset-failed
   nixlab-test.service`).
 
@@ -1002,7 +1003,7 @@ systemctl list-timers 'nixlab-health*'          # ticks 15 min + approfondi hebd
 ```bash
 systemctl status nixlab-event-relay.service nixlab-notify.socket
 sudo nixlab-event publish test.ok nixlab-event.service     # fait silencieux → archive/
-ls -la /var/lib/nixlab-events/inbox/ /var/lib/nixlab-events/archive/
+sudo ls -la /var/lib/nixlab-events/inbox/ /var/lib/nixlab-events/archive/
 journalctl -u nixlab-event-relay -u 'nixlab-notify@*'      # diagnostic relais/envoi
 sudo nixlab-notify --test                                  # message de test direct
 systemctl cat nixlab-event-trap@.service                   # publication des OnFailure=
@@ -1644,7 +1645,7 @@ systemctl cat nixlab-health.timer nixlab-health-deep.timer nixlab-vault-snapshot
 sudo systemd-run --wait --unit=nixlab-test --property=OnFailure=nixlab-event-trap@nixlab-test.service.service --property=Type=oneshot /run/current-system/sw/bin/false
 # attendu : fait unit.failed dans inbox/ puis archive/ après passage du relais ;
 #           puis sudo systemctl reset-failed nixlab-test.service
-ls -la /var/lib/nixlab-events/inbox /var/lib/nixlab-events/archive
+sudo ls -la /var/lib/nixlab-events/inbox /var/lib/nixlab-events/archive
 journalctl -u nixlab-event-relay -u 'nixlab-notify@*'        # relais + envoi
 sudo nixlab-event publish test.ok nixlab-event.service       # fait silencieux archivé
 bash tests/events-journal.sh                                 # régression locale sans envoi réel
