@@ -26,8 +26,9 @@
 | Image de base | alias Incus `nixlab-nixos` (tarball NixOS, `system.build.tarball`) |
 | Stockage | pool Incus Btrfs `nixlab-btrfs` (8 GiB), volume `nixlab-vaultwarden` → `/var/lib/vaultwarden` |
 | Sauvegardes | snapshot froid horaire local (168 max, 7 j) ; export full quotidien chiffré `age` vers les cibles actives de `/etc/nixlab/backup.conf` ; CLI `nixlab-vault-backup` (`check-remote` : présence de la dernière archive + `.sha256`) ; `verify` bloquant (état, services, TLS public, 301 + destination, négatif 8222, timers/fraîcheur, absence prolongée après grâce) ; détail §4, §8 |
-| Santé / exploitation | `nixlab-health` (paquet hôte + CLI) : contrôle léger toutes les 15 min (`nixlab-health.timer`, sondes partagées avec `verify` : services, tâches planifiées, exposition Incus loopback + refus 403 bridge, `/alive`, TLS/expiration, capacité, sauvegardes) ; contrôle approfondi hebdomadaire (`nixlab-health-deep.timer`, `--deep` : drill SQLite + présence des archives distantes) ; `nixlab-schedule-watchdog.service` + `.timer` (toutes les 5 min) vérifie l'activité des 4 minuteries et échoue via `OnFailure=` vers Telegram ; le contrôle léger vérifie en retour la minuterie de surveillance (couverture mutuelle) ; état non secret `/var/lib/nixlab/health-state.env` ; sérialisation par verrou `flock` exclusif `/var/lib/nixlab/health.lock` (légers, approfondis, manuels et `verify`) ; détail §4, §8 |
-| Notifications Telegram | Optionnelles, hôte uniquement : `nixlab-notify` (sandbox systemd `DynamicUser`, jeton via `LoadCredential`) déclenché par `OnFailure=` des 4 services planifiés (`nixlab-health`, `nixlab-health-deep`, `nixlab-vault-snapshot`, `nixlab-vault-export`), de leurs 4 minuteries et du service `nixlab-schedule-watchdog` ; anti-spam persistant `/var/lib/nixlab-notify/notify-state.env` (cooldown 6 h par unité, `nixlab.notify.cooldownSeconds`) ; secret `/etc/nixlab/telegram.env` (0600 root, hors dépôt) ; sans secret, unité sautée sans échec. Service cloud : les alertes quittent le tailnet ; pas de chatbot dans cette première partie ; détail §4, §8, §9 |
+| Santé / exploitation | `nixlab-health` (paquet hôte + CLI) : contrôle léger toutes les 15 min (`nixlab-health.timer`, sondes partagées avec `verify` : services, relais d'événements, tâches planifiées, exposition Incus loopback + refus 403 bridge, `/alive`, TLS/expiration, capacité, sauvegardes) ; contrôle approfondi hebdomadaire (`nixlab-health-deep.timer`, `--deep` : drill SQLite + présence des archives distantes) ; `nixlab-schedule-watchdog.service` + `.timer` (toutes les 5 min) vérifie l'activité des 4 minuteries et échoue via `OnFailure=` → journal d'événements ; les succès publient `health.ok`/`deep.ok`/`watchdog.ok` ; le contrôle léger vérifie en retour la minuterie de surveillance (couverture mutuelle) ; état non secret `/var/lib/nixlab/health-state.env` ; sérialisation par verrou `flock` exclusif `/var/lib/nixlab/health.lock` (légers, approfondis, manuels et `verify`) ; détail §4, §8 |
+| Journal d'événements | Pivot hôte : `nixlab-event` publie des faits JSON immuables dans `/var/lib/nixlab-events/inbox/` (schema 1 ; `unit.failed` via `OnFailure=nixlab-event-trap@%n.service`, succès silencieux `health.ok`/`deep.ok`/`watchdog.ok`, publication explicite `nixlab-event publish`) ; `nixlab-event-relay` (longue durée, sans réseau ni secret) détecte les publications, applique le cooldown par source (`nixlab.notify.cooldownSeconds`, état `/var/lib/nixlab-event-relay/relay-state.env`) et sollicite `nixlab-notify` par le socket UNIX `/run/nixlab-notify.sock` ; événements traités dans `archive/AAAA/MM/` (rétention `nixlab.events.archiveDays`), invalides dans `dead-letter/` ; dossier prévu pour un montage lecture seule dans un futur conteneur d'analyse ; détail §4, §8 |
+| Notifications Telegram | Optionnelles, hôte uniquement : `nixlab-notify` (sandbox systemd `DynamicUser`, jeton via `LoadCredential`, sans accès journal ni systemd) est un service de sortie pur : il lit un événement JSON sur stdin (socket `nixlab-notify.socket`, `Accept=yes`) et envoie le message HTML via l'API Bot ; la politique (quoi notifier, cooldown 6 h par source) appartient au relais ; `nixlab-notify --test` envoie un message de test ; secret `/etc/nixlab/telegram.env` (0600 root, hors dépôt) ; sans secret, socket et unité sautés sans échec et les événements restent dans inbox ; détail §4, §8, §9 |
 | Tailscale | optionnel, non interactif : client simple sans subnet router ni exit node, nom Tailscale/MagicDNS `nixlab`, Tailscale SSH activé (`--ssh`, ACL du tailnet requise), clé `/etc/nixlab/tailscale.authkey` (0600, hors dépôt) ; `secrets/tailscale.authkey` au setup ou `deploy.sh tailscale` plus tard ; sans clé, démon non connecté sans impact ; IPv4 souhaitée `100.64.2.254` non imposable par l'hôte (console Tailscale / IP pool beta), avertissement si différente |
 | Admin | `admin`, seul compte SSH (clés uniquement ; root SSH désactivé) ; hôte : mot de passe pour `sudo` et console Proxmox/ttyS0 ; conteneurs : sudo NOPASSWD limité à `admin` (`%wheel` avec mot de passe) |
 | Déploiement | `./scripts/deploy.sh <étape>` — étapes : `host image instances secrets configs tailscale verify all` ; `configs` = nouvelle génération `vault-01` ; `host` inclut Tailscale s'il est configuré |
@@ -321,7 +322,8 @@ Poste opérateur (Windows)
   (648000 s), `MAX_SNAPSHOT_AGE` (7200 s) et `MAX_ARCHIVE_AGE` (93600 s) ; les
   seuils viennent de `nixlab.health.*` / `nixlab.backup.*`. Toute anomalie est
   journalisée `[watchdog] AVERTISSEMENT : …` et le service échoue → `OnFailure`
-  → alerte Telegram dont le détail reprend ces lignes. En retour, le contrôle
+  → `nixlab-event-trap@` publie un fait `unit.failed` (détail = ces lignes) ;
+  en cas de succès, il publie le fait silencieux `watchdog.ok`. En retour, le contrôle
   léger exige que `nixlab-schedule-watchdog.timer` soit actif et déclenché
   depuis ≤ `watchdogMaxAgeSeconds` (1200 s, soit 4 ticks de 5 min) ; une
   minuterie de santé ou de surveillance arrêtée est ainsi détectée par l'autre
@@ -350,44 +352,63 @@ Poste opérateur (Windows)
   reste bloquant sur les échecs ; les avertissements n'y échouent pas le
   déploiement. Les unités ne sont pas activées par `deploy.sh host` au-delà de
   ce que fait `nixos-rebuild switch` (timers `wantedBy = timers.target`).
-- **Notifications Telegram (optionnelles, hors chatbot)** : `scripts/notify.sh`
-  est empaqueté en `nixlab-notify` (`hosts/homelab-01/notify.nix`, injecté dans
-  `environment.systemPackages`). Un échec systemd des unités
-  `nixlab-health.service`, `nixlab-health-deep.service`,
-  `nixlab-vault-snapshot.service`, `nixlab-vault-export.service`, de leurs
-  quatre minuteries (`.timer`) et de `nixlab-schedule-watchdog.service`
-  déclenche l'unité template `nixlab-notify@.service` via
-  `OnFailure=nixlab-notify@%n.service` (y compris code santé `2`, timeout ou
-  signal, et manquement signalé par le watchdog) ; l'unité de notification n'a
-  pas de `OnFailure` pour éviter toute boucle. Chaque instance tourne avec
-  `DynamicUser=true`, `StateDirectory=nixlab-notify`,
-  `LoadCredential=telegram.env:/etc/nixlab/telegram.env`, `ProtectSystem=strict`,
-  `ProtectHome=yes`, `NoNewPrivileges`, capacités vidées,
-  `SupplementaryGroups=systemd-journal` (lecture seule du journal),
-  filtres d'appels
-  système et familles réseau limitées à `AF_UNIX`/`AF_INET`/`AF_INET6` ; sans
-  fichier `/etc/nixlab/telegram.env` non vide, `ConditionFileNotEmpty` saute
-  l'unité sans échec. Le fichier `/etc/nixlab/telegram.env` doit rester `0600`
-  root (aucun bit groupe/autres) ; sous systemd, `LoadCredential` en fournit
-  une copie `0440` au service, que le script accepte (seuls les droits
-  « autres » y sont refusés). Le message est en HTML Telegram (gras, emoji,
-  libellé lisible par unité — service, minuterie ou surveillance —, résultat
-  traduit en français, `⏰ Planification : <minuterie>` déduite de
-  `TriggeredBy=` pour un service déclenché par timer, heure locale et commande
-  `journalctl`) et inclut jusqu'à deux lignes de cause
-  (`ERREUR :`/`AVERTISSEMENT :` émises par `[health]`/`[backup]` pour
-  l'invocation en échec, ou `[watchdog]` pour la surveillance), extraites du
-  journal de l'unité via
-  `SupplementaryGroups=systemd-journal`, filtrées et tronquées à 220
-  caractères ; jamais de journal brut ni de secret.
-  `nixlab-notify --test` envoie un message de test sans lire ni
-  modifier l'état. Le jeton n'est jamais dans les arguments de `curl` ni dans
-  les journaux (URL transmise par `--config` sur descripteur). Anti-spam :
-  état `/var/lib/nixlab-notify/notify-state.env` (0600, `StateDirectory`),
-  cooldown par unité (`nixlab.notify.cooldownSeconds`, défaut 21600 s = 6 h) ;
-  un échec d'envoi (réseau ou refus Telegram) n'enregistre rien et renvoie `1`.
-  Aucune alerte de rétablissement en v1. Telegram étant un service externe,
-  ces messages quittent le tailnet : ne jamais y mettre de secret.
+- **Journal d'événements et notifications Telegram (optionnelles, hors chatbot)** :
+  le journal `/var/lib/nixlab-events` (`nixlab.events.dir`, 2770 root:nixlab-events,
+  setgid) est le pivot entre producteurs et notifications. Structure :
+  `inbox/` (faits publiés, un fichier JSON immuable par fait, écriture
+  atomique tmp+`mv`), `archive/AAAA/MM/` (faits traités, rétention
+  `nixlab.events.archiveDays`, 30 j) et `dead-letter/` (événements invalides).
+  Un fait contient `schema` (1), `id` (nom du fichier, horodatage UTC + source
+  + aléa), `ts`, `host`, `kind`, `source`, `result`, `exec_status`,
+  `unit_state`, `unit_file_state`, `triggered_by`, `causes` (au plus deux
+  lignes utiles, 220 caractères max, jamais de secret ni de journal brut).
+  Le dossier est destiné à être monté en lecture seule dans un futur conteneur
+  d'analyse.
+  - **Producteurs** : `nixlab-event` (`scripts/event.sh`,
+    `hosts/homelab-01/events.nix`). `nixlab-event-trap@.service` (oneshot
+    sandboxé DynamicUser, groupe `nixlab-events` + `systemd-journal`, écriture
+    limitée à `inbox/`) est déclenché par `OnFailure=nixlab-event-trap@%n.service`
+    des quatre services planifiés (`nixlab-health`, `nixlab-health-deep`,
+    `nixlab-vault-snapshot`, `nixlab-vault-export`), de leurs quatre minuteries
+    et de `nixlab-schedule-watchdog.service` ; il publie `unit.failed` avec
+    `Result`, `ExecMainStatus`, `ActiveState`, `UnitFileState`, `TriggeredBy`
+    et les causes du journal de l'invocation en échec (code santé 2 inclus).
+    Les succès de santé/watchdog publient `health.ok`, `deep.ok` ou
+    `watchdog.ok` (publication non bloquante, journalisée en cas d'échec) ;
+    `nixlab-event publish <kind> <source> [cause…]` permet toute publication
+    explicite. Un échec de publication n'a pas de `OnFailure=` (pas de boucle).
+  - **Relais** : `nixlab-event-relay.service` (`scripts/event-relay.sh`,
+    longue durée, DynamicUser, aucun réseau, aucun secret, aucun accès au
+    journal ; `ReadWritePaths` dossier events, `StateDirectory`
+    `nixlab-event-relay`). Il scanne `inbox/` toutes les 2 s (pas d'inotify),
+    valide le JSON (invalide → `dead-letter/`), archive sans notifier les faits
+    autres que `unit.failed`, applique pour `unit.failed` un cooldown par
+    source (`nixlab.notify.cooldownSeconds`, défaut 21600 s = 6 h ; état
+    `LAST_SENT_<SOURCE>` dans
+    `/var/lib/nixlab-event-relay/relay-state.env`, 0600), puis sollicite
+    `nixlab-notify` via le socket UNIX `/run/nixlab-notify.sock` avec
+    `socat`. Le succès exige une dernière ligne stdout `OK` ; en cas d'échec
+    ou de service indisponible, le fichier reste dans `inbox/` et est réessayé
+    après 15 s. Le cooldown n'est enregistré qu'après un envoi réussi.
+  - **Service d'envoi** : `nixlab-notify` (`scripts/notify.sh`,
+    `hosts/homelab-01/notify.nix`) est un service de sortie pur. Le socket
+    `nixlab-notify.socket` (`/run/nixlab-notify.sock`, 0660 root:nixlab-events,
+    `Accept=yes`, `ConditionFileNotEmpty=/etc/nixlab/telegram.env`) active
+    `nixlab-notify@.service` à la demande ; chaque instance sandboxée
+    (`DynamicUser`, `ProtectSystem=strict`, `NoNewPrivileges`, capacités
+    vidées, `RestrictAddressFamilies` `AF_UNIX`/`AF_INET`/`AF_INET6`,
+    `LoadCredential=telegram.env:/etc/nixlab/telegram.env`) lit l'événement
+    JSON sur stdin, écrit `OK`/`ERR` sur stdout (socket) et ses journaux sur
+    stderr (journal). Sans le secret, socket et unité sont sautés sans échec
+    et les événements restent dans `inbox/`. Le message HTML reprend les
+    libellés par unité (service, minuterie, surveillance, relais), le résultat
+    traduit, `⏰ Planification : <minuterie>` issu de `triggered_by`, la note
+    « minuterie en échec », jusqu'à deux causes échappées HTML, l'heure locale
+    et la commande `journalctl`. Le jeton n'est jamais dans les arguments de
+    `curl` ni dans les journaux (URL transmise par `--config` sur descripteur).
+    `nixlab-notify --test` envoie un message de test. Aucune alerte de
+    rétablissement en v1. Telegram étant un service externe, ces messages
+    quittent le tailnet : ne jamais y mettre de secret.
 - **Limites connues** : le site IP par CA interne (`tls internal`) n'est
   toujours pas contrôlé ; la joignabilité depuis l'extérieur réel n'est pas
   prouvée depuis l'hôte ; si l'hôte entier est arrêté, aucune sonde ni
@@ -396,7 +417,12 @@ Poste opérateur (Windows)
   arrêtées simultanément, plus rien ne détecte l'absence des tâches planifiées
   (seule une sonde externe le pourrait). Les notifications Telegram dépendent de la disponibilité de Telegram
   et des relais APNs/FCM ; le cooldown par unité peut retarder un rappel
-  jusqu'à 6 h après la première alerte.
+  jusqu'à 6 h après la première alerte. Si le dossier d'événements est
+  indisponible ou plein, la publication échoue (journalisée) et l'alerte n'est
+  pas délivrée ; si le relais est arrêté, les faits restent dans `inbox/` et
+  sont traités à son redémarrage ; si Telegram est indisponible, l'événement
+  reste dans `inbox/` et est réessayé (aucune perte). `dead-letter/` conserve
+  les JSON invalides à inspecter.
 
 ---
 
@@ -436,14 +462,25 @@ Poste opérateur (Windows)
   `nixlab-health.service` + `.timer` (léger, `cfg.health.schedule`) et
   `nixlab-health-deep.service` + `.timer` (approfondi, `cfg.health.deepSchedule`).
   tmpfiles crée aussi `/var/lib/nixlab/health.lock` (verrou persistant).
+  Le contrôle léger vérifie aussi l'activité de `nixlab-event-relay.service`
+  et publie `health.ok`/`deep.ok` en cas de succès.
   `scripts/health.sh` fonctionne aussi en direct depuis le dépôt et est sourcé
   par `deploy.sh` pour partager les sondes de `verify`.
+- `hosts/homelab-01/events.nix` (importé par `configuration.nix`) crée le
+  groupe `nixlab-events`, le dossier `/var/lib/nixlab-events` (tmpfiles
+  2770 root:nixlab-events : `inbox/`, `archive/`, `dead-letter/`), empaquette
+  `scripts/event.sh` en CLI `nixlab-event` et `scripts/event-relay.sh` en CLI
+  `nixlab-event-relay`, déclare `nixlab-event-trap@.service` (oneshot sandboxé
+  sans réseau) et `nixlab-event-relay.service` (longue durée, sans réseau ni
+  secret, `Restart=always`). Aucun port publié, aucune route Caddy.
 - `hosts/homelab-01/notify.nix` (importé par `configuration.nix`) empaquette
-  `scripts/notify.sh` en CLI `nixlab-notify` (constante
-  `cfg.notify.cooldownSeconds` injectée), déclare l'unité sandboxée
-  `nixlab-notify@.service` et pose les `OnFailure=` des quatre services
-  planifiés, de leurs quatre minuteries et du service de surveillance.
-  Aucune autre instance, aucun port publié, aucune route Caddy.
+  `scripts/notify.sh` en CLI `nixlab-notify` (sandbox DynamicUser, jeton via
+  LoadCredential), déclare `nixlab-notify.socket` (`/run/nixlab-notify.sock`,
+  0660 root:nixlab-events, `Accept=yes`) et l'unité template
+  `nixlab-notify@.service` (stdin/stdout sur le socket), et pose les
+  `OnFailure=nixlab-event-trap@%n.service` des quatre services planifiés, de
+  leurs quatre minuteries et du service de surveillance. Aucun autre port
+  publié, aucune route Caddy.
 - `hosts/homelab-01/watchdog.nix` (importé par `configuration.nix`) empaquette
   `scripts/watchdog.sh` en CLI `nixlab-schedule-watchdog` (seuils
   `cfg.health.*`/`cfg.backup.*` injectés), déclare
@@ -467,8 +504,9 @@ modules/common.nix (nixlab.*)
 
 - Conséquence : **tous les scripts d'exploitation exigent `nix eval`** (échec
   bruyant, aucun fallback codé en dur) — exception : les paquets Nix
-  `nixlab-vault-backup`, `nixlab-health`, `nixlab-notify` et
-  `nixlab-schedule-watchdog` reçoivent les constantes `cfg.*` injectées au
+  `nixlab-vault-backup`, `nixlab-health`, `nixlab-notify`,
+  `nixlab-event`, `nixlab-event-relay` et `nixlab-schedule-watchdog`
+  reçoivent les constantes `cfg.*` injectées au
   build par le module hôte, sans `nix eval` à l'exécution. L'évaluation est
   impure car `nixlab.network.hostLanIp` lit
   `NIXLAB_SSH_HOST` depuis l'environnement (`.ssh/connections.conf`).
@@ -478,8 +516,8 @@ modules/common.nix (nixlab.*)
   `MAX_SNAPSHOT_AGE`, `MAX_ARCHIVE_AGE` (options `nixlab.backup.*`), ainsi que
   `INCUS_UI_PORT`, `DISK_WARN_PERCENT`, `DISK_CRITICAL_PERCENT`,
   `TLS_WARN_DAYS`, `MAX_LIGHT_AGE`, `MAX_DEEP_AGE`, `MAX_WATCHDOG_AGE` et
-  `NOTIFY_COOLDOWN_SECONDS`
-  (options `nixlab.incusUiPort`/`nixlab.health.*`/`nixlab.notify.*`). Les cibles
+  `NOTIFY_COOLDOWN_SECONDS`, `EVENTS_DIR` et `EVENT_ARCHIVE_DAYS`
+  (options `nixlab.incusUiPort`/`nixlab.health.*`/`nixlab.events.*`/`nixlab.notify.*`). Les cibles
   distantes, leurs rétentions et la configuration rclone vivent hors dépôt dans
   `/etc/nixlab/backup.conf` (fichier unique d'exploitation).
 
@@ -512,13 +550,15 @@ modules/common.nix (nixlab.*)
 | `health.watchdogMaxAgeSeconds` | `1200` (20 min, 4 ticks du watchdog de 5 min) |
 | `health.diskWarnPercent` / `health.diskCriticalPercent` | `80` / `90` (% d'occupation ; avertissement / bloquant) |
 | `health.tlsWarnDays` | `14` (jours restants avant expiration d'un certificat public) |
-| `notify.cooldownSeconds` | `21600` (6 h ; délai minimal entre deux alertes Telegram pour une même unité) |
+| `events.dir` / `events.archiveDays` | `/var/lib/nixlab-events` / `30` (rétention des faits archivés) |
+| `notify.cooldownSeconds` | `21600` (6 h ; délai minimal entre deux notifications `unit.failed` pour une même source, appliqué par le relais) |
 
 Assertions du module : CIDR contenant un point, domaine sans schéma ni sous-domaine,
 rétention locale (`localKeep`) et seuils de fraîcheur (`maxSnapshotAgeSeconds`,
 `maxArchiveAgeSeconds`) ≥ 1 ; seuils disque dans 1..100 avec
 `diskWarnPercent < diskCriticalPercent` ; `tlsWarnDays` ≥ 1 ; `cooldownSeconds`
-≥ 0 ; `lightMaxAgeSeconds`, `deepMaxAgeSeconds`, `watchdogMaxAgeSeconds` ≥ 1.
+≥ 0 ; `lightMaxAgeSeconds`, `deepMaxAgeSeconds`, `watchdogMaxAgeSeconds` ≥ 1 ;
+`events.dir` chemin absolu et `events.archiveDays` ≥ 1.
 Les rétentions par cible distante (`day` dans `backup.conf`) sont validées
 par `scripts/backup.sh` et `setup.ps1`.
 
@@ -536,8 +576,9 @@ hosts/homelab-01/networking.nix    Réseau LAN hôte : NetworkManager en DHCP in
 hosts/homelab-01/incus.nix         Daemon, preseed (bridge, pool, profil), écoute loopback uniquement
 hosts/homelab-01/backup.nix        Sauvegardes : timers systemd (snapshot horaire + export full quotidien) et CLI nixlab-vault-backup
 hosts/homelab-01/health.nix       Santé : CLI nixlab-health, timers léger (15 min) et approfondi (hebdomadaire), verrou flock, outils hôtes de sonde
-hosts/homelab-01/notify.nix       Notifications Telegram : CLI nixlab-notify, unité sandboxée OnFailure, cooldown persistant
-hosts/homelab-01/watchdog.nix     Surveillance des tâches planifiées : CLI nixlab-schedule-watchdog, service + timer 5 min, OnFailure Telegram
+hosts/homelab-01/notify.nix       Sortie Telegram : CLI nixlab-notify, socket UNIX Accept=yes, unité sandboxée LoadCredential, hooks OnFailure → trap
+hosts/homelab-01/watchdog.nix     Surveillance des tâches planifiées : CLI nixlab-schedule-watchdog, service + timer 5 min, OnFailure → journal d'événements
+hosts/homelab-01/events.nix       Journal d'événements : CLI nixlab-event (publication), trap OnFailure, relais longue durée vers le socket notify, dossier partagé
 hosts/homelab-01/tailscale.nix     Tailscale optionnel : client simple, autoconnexion par fichier de clé, sans routing features
 containers/base/configuration.nix  Modèle d'image minimal (DHCP)
 containers/vaultwarden/configuration.nix  Vaultwarden :8222, réseau statique, nftables (22/8222 depuis la passerelle)
@@ -551,11 +592,14 @@ scripts/deploy.sh                  Orchestration : host image instances secrets 
 scripts/cleanup.sh                 Nettoyage : temporaires, générations NixOS (garde courant + précédent), images Incus sans alias/non utilisées
 scripts/backup.sh                  CLI nixlab-vault-backup : snapshot froid, export-daily vers cibles déclarées, check-remote, drill, restore, restore-archive, list
 scripts/health.sh                  Sondes partagées verify/nixlab-health (services, Incus, endpoints/TLS, capacité, sauvegardes, --deep)
-scripts/notify.sh                  Envoi Telegram des échecs d'unités (cycle d'alerte, anti-spam par unité, jeton hors argv)
-scripts/watchdog.sh                Surveillance des 4 minuteries planifiées (activité et âge) ; échec → alerte Telegram détaillée
+scripts/notify.sh                  Service de sortie : événement JSON stdin → message HTML Telegram (OK/ERR sur stdout, jeton hors argv)
+scripts/watchdog.sh                Surveillance des 4 minuteries planifiées (activité et âge) ; échec → unit.failed, succès → watchdog.ok
+scripts/event.sh                   Publication de faits JSON dans le journal d'événements (trap systemd, health.ok, watchdog.ok, publish)
+scripts/event-relay.sh             Détecteur inbox → politique/cooldown → notification via socket UNIX (sans réseau ni secret)
 scripts/setup.ps1                  Parcours PowerShell de préparation + déploiement complet (clé publique destinataire, backup.conf, tailscale.authkey, telegram.env optionnels ; normalise en LF tous les fichiers transférés)
 scripts/bootstrap-windows.ps1      Bootstrap Windows : clone distant (dirname quoté), clé Ed25519, ajout sûr dans authorized_keys (saut de ligne), alias ssh nixlab
 scripts/provision-ssh.sh           Provisionnement des paramètres SSH et de la clé publique
+tests/events-journal.sh            Régression locale : publication, trap, relais (cooldown/retry/dead-letter), rendu notify et jeton hors argv
 secrets/caddy.env.example          Exemple sans secret du token DNS Caddy
 secrets/backup.conf.example        Gabarit INI unique : blocs [nom] (rclone + path + day ; pass en clair ; LAN actif, exemple kDrive WebDAV commenté avec mot de passe d'application)
 secrets/tailscale.authkey.example  Gabarit de clé d'authentification Tailscale (le fichier réel secrets/tailscale.authkey est ignoré Git)
@@ -680,9 +724,12 @@ Sous-commandes : `snapshot`, `list`, `export-daily`, `check-remote`, `drill [sna
 Le détail des sondes, de la grâce et des codes de retour est en §4. Contrat
 d'exploitation :
 
-(Convocation Telegram : voir §4 « Notifications Telegram » ; unité template
-`nixlab-notify@.service`, test manuel `sudo nixlab-notify --test`, état
-`/var/lib/nixlab-notify/notify-state.env`, secret `/etc/nixlab/telegram.env`.)
+(Événements et notifications : voir §4 « Journal d'événements et notifications
+Telegram » ; dossier `/var/lib/nixlab-events`, relais `nixlab-event-relay`,
+unité de sortie `nixlab-notify@.service`, test manuel
+`sudo nixlab-notify --test`, état du cooldown
+`/var/lib/nixlab-event-relay/relay-state.env`, secret
+`/etc/nixlab/telegram.env`.)
 
 - `sudo nixlab-health` (ou `scripts/health.sh` depuis le clone) exécute le
   contrôle léger à la demande ; `sudo nixlab-health --deep` ajoute le drill
@@ -707,9 +754,11 @@ d'exploitation :
   `ActiveEnterTimestamp`) respecte `lightMaxAgeSeconds` (2700 s),
   `deepMaxAgeSeconds` (648000 s), `maxSnapshotAgeSeconds` (7200 s) et
   `maxArchiveAgeSeconds` (93600 s). Chaque anomalie est journalisée
-  `[watchdog] AVERTISSEMENT : …` ; le service renvoie 1 → `OnFailure=` → alerte
-  Telegram (détail = lignes d'avertissement). Le contrôle léger vérifie en
-  retour `nixlab-schedule-watchdog.timer` actif et déclenché depuis ≤
+  `[watchdog] AVERTISSEMENT : …` ; le service renvoie 1 → `OnFailure=` →
+  publication d'un `unit.failed` (détail = lignes d'avertissement) ; s'il
+  réussit, il publie `watchdog.ok`. Le contrôle léger vérifie aussi
+  `nixlab-event-relay.service` actif, et en retour
+  `nixlab-schedule-watchdog.timer` actif et déclenché depuis ≤
   `watchdogMaxAgeSeconds` (1200 s) ; les deux minuteries se couvrent
   mutuellement. Test : `sudo nixlab-schedule-watchdog` (CLI) ou
   `sudo systemctl start nixlab-schedule-watchdog.service`.
@@ -734,6 +783,30 @@ d'exploitation :
   §4. Après correction de la cause d'un avertissement, `systemctl reset-failed
   nixlab-health-deep.service` enlève l'état `failed` résiduel sans attendre le
   prochain lundi.
+
+### Journal d'événements et relais (`scripts/event.sh`, `scripts/event-relay.sh`)
+
+- `nixlab-event trap <unité>` : lit l'état systemd et le journal de
+  l'invocation de l'unité (via `nixlab-event-trap@.service`, groupe
+  `systemd-journal`) et publie `unit.failed` ; `nixlab-event publish <kind>
+  <source> [cause…]` publie un fait explicite (ex. `health.ok`).
+- `nixlab-event-relay.service` tourne en continu (`Restart=always`,
+  `DynamicUser`, sans réseau ni secret). Il scanne `inbox/` toutes les 2 s,
+  archive dans `archive/AAAA/MM/` et purge les fichiers au-delà de
+  `nixlab.events.archiveDays` (vérification horaire). Pour `unit.failed`, il
+  applique le cooldown par source ; un échec d'envoi laisse le fichier dans
+  `inbox/` et réessaie après 15 s. Les autres faits sont archivés sans
+  notification.
+- Diagnostic : `systemctl status nixlab-event-relay.service
+  nixlab-notify.socket`, `journalctl -u nixlab-event-relay -u
+  'nixlab-notify@*'`, `ls -la /var/lib/nixlab-events/inbox` (les fichiers
+  en attente y restent visibles), `cat /var/lib/nixlab-event-relay/relay-state.env`.
+- Test : `bash tests/events-journal.sh` sur l'hôte (doublures `socat`/`curl`,
+  aucun envoi réel) ; sur l'hôte déployé, `sudo nixlab-event publish test.ok
+  nixlab-event.service` puis vérifier l'archive et
+  `sudo systemd-run --wait -p OnFailure=nixlab-event-trap@%n.service
+  -p ExecStart=/bin/false nixlab-test.service` (le trap publie `unit.failed`,
+  le relais notifie après cooldown ; vérifier `ls /var/lib/nixlab-events/archive`).
 
 ---
 
@@ -793,17 +866,25 @@ d'exploitation :
   Tailscale reste simplement non connecté.
 - Le service Vaultwarden charge `/etc/nixlab/vaultwarden.env` ; des tmpfiles créent
   le fichier vide à permissions restreintes avant le démarrage.
-- État des notifications Telegram : `/var/lib/nixlab-notify/notify-state.env`
-  (0600, `StateDirectory` géré par systemd pour `DynamicUser`), contient
-  `LAST_SENT_<UNITÉ>=<epoch>` par unité ; mis à jour atomiquement via fichier
-  temporaire + `mv`, sous le verrou `/var/lib/nixlab-notify/notify.lock` ; non secret.
-  Le secret source `/etc/nixlab/telegram.env` reste `0600 root` ; la copie
+- Journal d'événements : `/var/lib/nixlab-events` (2770 root:nixlab-events,
+  setgid, tmpfiles) contient `inbox/`, `archive/` et `dead-letter/` ; non
+  secret, prévu pour un montage lecture seule dans un futur conteneur. Les
+  faits sont immuables une fois publiés ; l'archive est purgée après
+  `nixlab.events.archiveDays` (30 j).
+- État anti-spam : `/var/lib/nixlab-event-relay/relay-state.env` (0600,
+  `StateDirectory` géré par systemd pour `DynamicUser` du relais), contient
+  `LAST_SENT_<SOURCE>=<epoch>` par source ; mis à jour atomiquement via
+  fichier temporaire + `mv` par `scripts/event-relay.sh` ; non secret. Le
+  relais est l'unique instance (service simple, pas de `flock`).
+- Le secret source `/etc/nixlab/telegram.env` reste `0600 root` ; la copie
   éphémère créée par systemd (`LoadCredential`, `0440` dans
   `/run/credentials/nixlab-notify@….service/`) est acceptée par
   `scripts/notify.sh` car elle n'est lisible que par le service.
-  `/etc/nixlab/telegram.env` n'est pas créé par tmpfiles : sans lui, l'unité
-  `nixlab-notify@` est sautée par `ConditionFileNotEmpty` ; rotater = remplacer
-  le fichier dans `~/.config/nixlab/` sur l'hôte puis `deploy.sh host`.
+  `/etc/nixlab/telegram.env` n'est pas créé par tmpfiles : sans lui,
+  `nixlab-notify.socket` et `nixlab-notify@` sont sautés par
+  `ConditionFileNotEmpty` et les événements s'accumulent dans `inbox/` ;
+  rotater = remplacer le fichier dans `~/.config/nixlab/` sur l'hôte puis
+  `deploy.sh host`.
 - Ne jamais committer les fichiers secrets ignorés, ne jamais les afficher dans les
   journaux ni les incorporer au store Nix. `.ssh/connections.conf` : local uniquement.
 
@@ -913,41 +994,53 @@ systemctl list-timers 'nixlab-health*'          # ticks 15 min + approfondi hebd
   remplace pas le drill de restauration hors site avec la clé privée de
   l'opérateur (`restore-archive`).
 
-### Notifications Telegram (optionnelles, hors chatbot)
+### Journal d'événements et notifications Telegram (optionnelles, hors chatbot)
 
 ```bash
-sudo nixlab-notify --test                                  # message de test (sans état)
+systemctl status nixlab-event-relay.service nixlab-notify.socket
+sudo nixlab-event publish test.ok nixlab-event.service     # fait silencieux → archive/
+ls -la /var/lib/nixlab-events/inbox/ /var/lib/nixlab-events/archive/
+journalctl -u nixlab-event-relay -u 'nixlab-notify@*'      # diagnostic relais/envoi
+sudo nixlab-notify --test                                  # message de test direct
+systemctl cat nixlab-event-trap@.service                   # publication des OnFailure=
 systemctl list-units 'nixlab-notify@*'                     # instances récentes
-journalctl -u 'nixlab-notify@*'                            # diagnostic d'envoi
-systemctl cat nixlab-notify@.service                       # captures OnFailure=
 ```
 
 - Un échec (`exit-code`, `signal`, timeout) des unités `nixlab-health`,
   `nixlab-health-deep`, `nixlab-vault-snapshot` ou `nixlab-vault-export` lance
-  automatiquement `nixlab-notify@<unité>.service` via leur `OnFailure=` ; il en
-  va de même pour leurs quatre minuteries (`.timer`), pour
-  `nixlab-schedule-watchdog.service` et pour `nixlab-schedule-watchdog.timer`.
-  Cette unité de notification n'a pas de `OnFailure` (pas de boucle). Le code
-  santé `2` (avertissement) déclenche aussi l'alerte.
+  automatiquement `nixlab-event-trap@<unité>.service` via leur `OnFailure=` ;
+  il en va de même pour leurs quatre minuteries (`.timer`) et pour
+  `nixlab-schedule-watchdog.service` et `.timer`. Le trap publie un fait
+  `unit.failed` dans `inbox/` (jamais Telegram directement) ; le relais décide
+  ensuite de notifier. Le code santé `2` (avertissement) publie aussi un
+  `unit.failed` (`exit-code 2`).
+- Les succès de santé/watchdog publient `health.ok`, `deep.ok` ou
+  `watchdog.ok` (faits silencieux archivés) ; `nixlab-event publish` permet
+  d'ajouter un fait explicite.
 - **Tâches planifiées** : un échec du service ou de sa minuterie déclenche
-  l'alerte immédiate (le message d'un service indique sa minuterie
-  `⏰ Planification :`). Le watchdog vérifie toutes les 5 min que les 4
+  la publication d'un `unit.failed` puis l'alerte (le message d'un service
+  indique sa minuterie `⏰ Planification :`). Le watchdog vérifie toutes les 5 min que les 4
   minuteries sont actives et que leur dernière activité respecte les seuils ;
-  il alerte via `nixlab-schedule-watchdog.service` avec le détail
-  (`minuterie … non active` ou `sans dernière activité depuis …s`). Le contrôle
+  en cas de manquement, `nixlab-schedule-watchdog.service` échoue et publie
+  `unit.failed` avec le détail (`minuterie … non active` ou `sans dernière
+  activité depuis …s`). Le contrôle
   léger vérifie en retour le watchdog et l'existence d'un `--deep` réussi
   récent (`LAST_DEEP_OK_EPOCH`, grâce initiale `MISSING_DEEP_OK_SINCE`).
   Limite : si santé et watchdog sont tous deux arrêtés (ou hôte éteint), aucune
   alerte locale n'est possible ; une sonde externe serait nécessaire.
-- Sans `/etc/nixlab/telegram.env` (ou s'il est vide), l'unité est sautée par
-  `ConditionFileNotEmpty` : aucun échec. Un message peut être renvoyé au
-  maximum toutes les 6 h par unité (`nixlab.notify.cooldownSeconds`) ; un échec
-  d'envoi n'est pas mémorisé et sera retenté au prochain échec. Aucun message de
+- Sans `/etc/nixlab/telegram.env` (ou s'il est vide), le socket et l'unité de
+  notification sont sautés par `ConditionFileNotEmpty` : aucun échec, les
+  événements restent dans `inbox/`. Une même source n'est notifiée qu'une fois
+  par 6 h (`nixlab.notify.cooldownSeconds`) ; un échec d'envoi (Telegram
+  indisponible, refus, relais sans réponse) laisse le fichier dans `inbox/` et
+  il est réessayé toutes les 15 s, sans consommer le cooldown. Un
+  événement invalide est isolé dans `dead-letter/`. Aucun message de
   rétablissement en v1.
 - Telegram est un service cloud : les messages quittent le tailnet ; ils ne
   contiennent que hôte, unité, résultat, statut, heure, déclencheur et au plus
   deux lignes d'erreur/avertissement de nos scripts (jamais de secret ni de
-  journal brut). Une panne de Telegram ou de l'hôte empêche toute alerte.
+  journal brut). Une panne de Telegram ou de l'hôte empêche toute alerte ;
+  le relais et le service d'envoi ne détiennent aucun secret commun.
 
 ### Tailscale (optionnel, au setup ou plus tard)
 
@@ -1389,6 +1482,20 @@ l'étape `deploy.sh` correspondante pour reconstruire l'état sain depuis le dé
   rafale de déploiements ; ne pas relever `diskWarnPercent` pour masquer.
   Le 2026-12-20, le nettoyage a supprimé les générations 8 à 14, une image Incus
   temporaire et les caches avant GC.
+- **Socket systemd `Accept=yes` et service d'envoi** : le service de notification
+  hérite du socket en stdin/stdout ; seul le protocole `OK`/`ERR` doit sortir
+  sur stdout, tous les journaux vont sur stderr (`StandardError=journal`). Le
+  relais lit la dernière ligne non vide de la réponse `socat` ; un service qui
+  journalise sur stdout casse le protocole. Les événements JSON sont écrits en
+  `.tmp` puis `mv` dans `inbox/` (jamais lus à moitié) ; un fait refusé par
+  Telegram reste dans `inbox/` et est réessayé sans consommer le cooldown.
+- **Dossier d'événements partagé** : tmpfiles crée `/var/lib/nixlab-events` et
+  ses sous-dossiers en `2770 root:nixlab-events` (setgid) pour que les fichiers
+  publiés par le trap (DynamicUser + groupe) ou par santé/watchdog (root)
+  restent accessibles au relais. `ProtectSystem=strict` exige
+  `ReadWritePaths` explicite pour le dossier ; le trap n'a que `inbox/` en
+  écriture et le relais écrit dans tout le dossier (`archive/`, `dead-letter/`).
+  Un test local rapide : `tests/events-journal.sh` (doublures `socat`/`curl`).
 
 ---
 
@@ -1403,7 +1510,8 @@ nix build --impure .#nixosConfigurations.homelab-01.config.system.build.toplevel
 nix build --impure .#nixosConfigurations.nixlab-base.config.system.build.tarball
 nix build --impure .#nixosConfigurations.vault-01.config.system.build.toplevel
 nix eval --raw --impure --file scripts/facts.nix
-bash -n scripts/health.sh scripts/backup.sh scripts/deploy.sh
+bash -n scripts/health.sh scripts/backup.sh scripts/deploy.sh scripts/watchdog.sh scripts/notify.sh scripts/event.sh scripts/event-relay.sh
+bash tests/events-journal.sh   # régression locale du journal d'événements (doublures, aucun envoi)
 ```
 
 Après un déploiement explicitement demandé :
@@ -1517,12 +1625,17 @@ Contrôles Telegram sur l'hôte (une fois `/etc/nixlab/telegram.env` installé) 
 
 ```bash
 sudo nixlab-notify --test                                   # message reçu sur le téléphone
-systemctl cat nixlab-notify@.service | grep -E 'OnFailure|LoadCredential|DynamicUser'
+systemctl status nixlab-event-relay.service nixlab-notify.socket
+systemctl cat nixlab-notify@.service | grep -E 'LoadCredential|DynamicUser|StandardInput'
 systemctl cat nixlab-health.service nixlab-health-deep.service nixlab-vault-snapshot.service nixlab-vault-export.service nixlab-schedule-watchdog.service | grep 'OnFailure='
 systemctl cat nixlab-health.timer nixlab-health-deep.timer nixlab-vault-snapshot.timer nixlab-vault-export.timer nixlab-schedule-watchdog.timer | grep 'OnFailure='
-# attendu : OnFailure=nixlab-notify@%n.service sur les services, minuteries et le watchdog
-sudo systemd-run --wait -p OnFailure=nixlab-notify@nixlab-test.service -p ExecStart=/bin/false nixlab-test.service
-# attendu : instance nixlab-notify@… lancée ; journalctl -u 'nixlab-notify@*'
+# attendu : OnFailure=nixlab-event-trap@%n.service sur les services, minuteries et le watchdog
+sudo systemd-run --wait -p OnFailure=nixlab-event-trap@nixlab-test.service -p ExecStart=/bin/false nixlab-test.service
+# attendu : fait unit.failed dans inbox/ puis archive/ après passage du relais
+ls -la /var/lib/nixlab-events/inbox /var/lib/nixlab-events/archive
+journalctl -u nixlab-event-relay -u 'nixlab-notify@*'        # relais + envoi
+sudo nixlab-event publish test.ok nixlab-event.service       # fait silencieux archivé
+bash tests/events-journal.sh                                 # régression locale sans envoi réel
 sudo nixlab-health                                        # doit inclure « tâches planifiées » et « dernier contrôle approfondi »
 sudo nixlab-health --deep                                 # enregistre LAST_DEEP_OK_EPOCH dans health-state.env
 systemctl list-timers 'nixlab-*' --all                    # 5 minuteries actives (health, deep, snapshot, export, watchdog)
