@@ -12,10 +12,10 @@
 
 | Sujet | Valeur |
 | --- | --- |
-| Projet | Homelab NixOS + Incus : Caddy (hôte) + Vaultwarden (conteneur) |
+| Projet | Homelab NixOS + Incus : Caddy (hôte) + Vaultwarden (conteneur) + assistant IA `assistant-01` (DSH/Beam Contributor + Telegram) |
 | Hôte | `homelab-01`, NixOS headless, nixpkgs `nixos-26.11` (épinglé dans `flake.lock`) |
 | Matériel | `/etc/nixos/hardware-configuration.nix` sur l'hôte uniquement, importé par chemin absolu ; jamais copié dans le dépôt |
-| Instance | `vault-01` (conteneur LXC NixOS), Vaultwarden sur `0.0.0.0:8222` ; nftables : 22/8222 acceptés depuis la passerelle hôte uniquement |
+| Instances | `vault-01` (NixOS/LXC, Vaultwarden `:8222`, nftables 22/8222 depuis la passerelle hôte uniquement) ; `assistant-01` (NixOS/LXC minimale, DSH + Telegram, archive d'événements montée en lecture seule, aucun port publié) |
 | Domaine de base | `nixlab.qenta.fr` → `https://vault.nixlab.qenta.fr:443`, `https://incus.nixlab.qenta.fr:8443` (UI/API restreinte LAN/VPN, `403` sinon) |
 | TLS | sites publics `vault.`/`incus.` en ACME DNS-01 Infomaniak ; accès par IP via CA interne Caddy (`tls internal`) ; backend Incus épinglé sur `/var/lib/incus/server.crt` |
 | Réseau Incus | bridge `incusbr0`, `10.20.10.0/24`, passerelle `10.20.10.1`, `vault-01` = `10.20.10.20` |
@@ -27,11 +27,11 @@
 | Stockage | pool Incus Btrfs `nixlab-btrfs` (8 GiB), volume `nixlab-vaultwarden` → `/var/lib/vaultwarden` |
 | Sauvegardes | snapshot froid horaire local (168 max, 7 j) ; export full quotidien chiffré `age` vers les cibles actives de `/etc/nixlab/backup.conf` (kDrive Infomaniak : fichier stable `-latest`, versionning par le serveur, aucune purge du script ; autres cibles : archives datées et rétention `day`, facultatif avec 1 par défaut) ; CLI `nixlab-vault-backup` (`check-remote` : présence de la dernière archive + `.sha256`) ; `verify` bloquant (état, services, TLS public, 301 + destination, négatif 8222, timers/fraîcheur, absence prolongée après grâce) ; détail §4, §8 |
 | Santé / exploitation | `nixlab-health` (paquet hôte + CLI) : contrôle léger toutes les 15 min (`nixlab-health.timer`, sondes partagées avec `verify` : services, relais d'événements, tâches planifiées, exposition Incus loopback + refus 403 bridge, `/alive`, TLS/expiration, capacité, sauvegardes) ; contrôle approfondi hebdomadaire (`nixlab-health-deep.timer`, `--deep` : drill SQLite + présence des archives distantes) ; `nixlab-schedule-watchdog.service` + `.timer` (toutes les 5 min) vérifie l'activité des 4 minuteries et échoue via `OnFailure=` → journal d'événements ; les succès publient `health.ok`/`deep.ok`/`watchdog.ok` ; le contrôle léger vérifie en retour la minuterie de surveillance (couverture mutuelle) ; état non secret `/var/lib/nixlab/health-state.env` ; sérialisation par verrou `flock` exclusif `/var/lib/nixlab/health.lock` (légers, approfondis, manuels et `verify`) ; détail §4, §8 |
-| Journal d'événements | Pivot hôte : `nixlab-event` publie des faits JSON immuables dans `/var/lib/nixlab-events/inbox/` (schema 1 ; `unit.failed` via `OnFailure=nixlab-event-trap@%n.service`, succès silencieux `health.ok`/`deep.ok`/`watchdog.ok`, publication explicite `nixlab-event publish`) ; `nixlab-event-relay` (longue durée, sans réseau ni secret) détecte les publications, applique le cooldown par source (`nixlab.notify.cooldownSeconds`, état `/var/lib/nixlab-event-relay/relay-state.env`) et sollicite `nixlab-notify` par le socket UNIX `/run/nixlab-notify.sock` ; événements traités dans `archive/AAAA/MM/` (rétention `nixlab.events.archiveDays`), invalides dans `dead-letter/` ; dossier prévu pour un montage lecture seule dans un futur conteneur d'analyse ; détail §4, §8 |
-| Notifications Telegram | Optionnelles, hôte uniquement : `nixlab-notify` (sandbox systemd `DynamicUser`, jeton via `LoadCredential`, sans accès journal ni systemd) est un service de sortie pur : il lit un événement JSON sur stdin (socket `nixlab-notify.socket`, `Accept=yes`) et envoie le message HTML via l'API Bot ; la politique (quoi notifier, cooldown 6 h par source) appartient au relais ; `nixlab-notify --test` envoie un message de test ; secret `/etc/nixlab/telegram.env` (0600 root, hors dépôt) ; sans secret, socket et unité sautés sans échec et les événements restent dans inbox ; détail §4, §8, §9 |
+| Journal d'événements | Pivot hôte : `nixlab-event` publie des faits JSON immuables dans `/var/lib/nixlab-events/inbox/` (schema 1 ; `unit.failed` via `OnFailure=nixlab-event-trap@%n.service`, succès silencieux `health.ok`/`deep.ok`/`watchdog.ok`, publication explicite `nixlab-event publish`) ; `nixlab-event-relay` est un **archiveur** sans réseau ni secret (`inbox/` → `archive/AAAA/MM/`, rétention `nixlab.events.archiveDays`, invalides → `dead-letter/`) ; dossier 2775/faits 0644 monté **en lecture seule** dans `assistant-01` ; détail §4 |
+| Assistant IA / Telegram | `assistant-01` (instance Incus minimale) : `nixlab-assistant.service` (`scripts/assistant.sh`) interroge Telegram en long polling (`TELEGRAM_CHAT_ID` seul), répond aux messages via **DSH 0.3.0-rc.4 headless** (session persistante, modèle **Beam Contributor** `beam-contributor` d'OpenCode Go, Node officiel 24.22.3), et notifie par défaut **uniquement les avertissements et erreurs** (`*.failed` / `*.warning` / `*.error`, dont `unit.failed` codes 1 et 2) lus dans l'archive, avec cooldown 6 h par source (`nixlab.notify.cooldownSeconds`) ; les `*.ok` restent silencieux et servent de contexte. L'IA lit tout son conteneur (archive ro, `NixLab-AGENTS.md`, état) sans accès hôte/Incus/Vaultwarden. Secrets `/etc/nixlab/assistant.env` (0600) = bot Telegram + `OPENCODE_GO_API_KEY` ; source `~/.config/nixlab/opencode-go.key` → `/etc/nixlab/opencode-go.key` (0600). `nixlab-notify` reste un outil manuel (`--test`). Détail §4, §8, §9 |
 | Tailscale | optionnel, non interactif : client simple sans subnet router ni exit node, nom Tailscale/MagicDNS `nixlab`, Tailscale SSH activé (`--ssh`, ACL du tailnet requise), clé `/etc/nixlab/tailscale.authkey` (0600, hors dépôt) ; `secrets/tailscale.authkey` au setup ou `deploy.sh tailscale` plus tard ; sans clé, démon non connecté sans impact ; IPv4 souhaitée `100.64.2.254` non imposable par l'hôte (console Tailscale / IP pool beta), avertissement si différente |
 | Admin | `admin`, seul compte SSH (clés uniquement ; root SSH désactivé) ; hôte : mot de passe pour `sudo` et console Proxmox/ttyS0 ; conteneurs : sudo NOPASSWD limité à `admin` (`%wheel` avec mot de passe) |
-| Déploiement | `./scripts/deploy.sh <étape>` — étapes : `host image instances secrets configs tailscale verify all` ; `configs` = nouvelle génération `vault-01` ; `host` inclut Tailscale s'il est configuré |
+| Déploiement | `./scripts/deploy.sh <étape>` — étapes : `host image instances secrets configs tailscale verify all` ; `instances` crée `vault-01` + `assistant-01` (montage events ro) ; `secrets` pousse Vaultwarden + `assistant.env` ; `configs` = nouvelle génération `vault-01` et `assistant-01` ; `host` inclut Tailscale s'il est configuré |
 | Nettoyage | `./scripts/cleanup.sh [--dry-run|-n]` (hôte) : temporaires, images Incus sans alias/non utilisées, générations NixOS au-delà de courant + précédent ; `--help`/`-h` (§8) |
 | Poste de dev | Windows + PowerShell 7 ; **Nix indisponible localement** ; validation Nix sur l'hôte |
 | Langue | commentaires et documentation en **français** |
@@ -366,18 +366,18 @@ Poste opérateur (Windows)
   reste bloquant sur les échecs ; les avertissements n'y échouent pas le
   déploiement. Les unités ne sont pas activées par `deploy.sh host` au-delà de
   ce que fait `nixos-rebuild switch` (timers `wantedBy = timers.target`).
-- **Journal d'événements et notifications Telegram (optionnelles, hors chatbot)** :
-  le journal `/var/lib/nixlab-events` (`nixlab.events.dir`, 2770 root:nixlab-events,
-  setgid) est le pivot entre producteurs et notifications. Structure :
+- **Journal d'événements, assistant IA et Telegram** :
+  le journal `/var/lib/nixlab-events` (`nixlab.events.dir`, 2775 root:nixlab-events,
+  setgid, faits 0644 : données non secrètes lisibles par le conteneur assistant
+  sous UID décalé) est le pivot entre producteurs et assistant. Structure :
   `inbox/` (faits publiés, un fichier JSON immuable par fait, écriture
   atomique tmp+`mv`), `archive/AAAA/MM/` (faits traités, rétention
   `nixlab.events.archiveDays`, 30 j) et `dead-letter/` (événements invalides).
-  Un fait contient `schema` (1), `id` (nom du fichier, horodatage UTC + source
-  + aléa), `ts`, `host`, `kind`, `source`, `result`, `exec_status`,
-  `unit_state`, `unit_file_state`, `triggered_by`, `causes` (au plus deux
-  lignes utiles, 220 caractères max, jamais de secret ni de journal brut).
-  Le dossier est destiné à être monté en lecture seule dans un futur conteneur
-  d'analyse.
+  Un fait contient `schema` (1), `id`, `ts`, `host`, `kind`, `source`, `result`,
+  `exec_status`, `unit_state`, `unit_file_state`, `triggered_by`, `causes`
+  (au plus deux lignes utiles, 220 caractères max, jamais de secret ni de
+  journal brut). Le dossier est monté **en lecture seule** dans `assistant-01`
+  (device Incus `events`, `readonly=true`).
   - **Producteurs** : `nixlab-event` (`scripts/event.sh`,
     `hosts/homelab-01/events.nix`). `nixlab-event-trap@.service` (oneshot
     sandboxé DynamicUser, groupe `nixlab-events` + `systemd-journal`, écriture
@@ -391,38 +391,66 @@ Poste opérateur (Windows)
     `watchdog.ok` (publication non bloquante, journalisée en cas d'échec) ;
     `nixlab-event publish <kind> <source> [cause…]` permet toute publication
     explicite. Un échec de publication n'a pas de `OnFailure=` (pas de boucle).
-  - **Relais** : `nixlab-event-relay.service` (`scripts/event-relay.sh`,
+  - **Archiveur** : `nixlab-event-relay.service` (`scripts/event-relay.sh`,
     longue durée, DynamicUser, aucun réseau, aucun secret, aucun accès au
-    journal ; `ReadWritePaths` dossier events, `StateDirectory`
-    `nixlab-event-relay`). Il scanne `inbox/` toutes les 2 s (pas d'inotify),
-    valide le JSON (invalide → `dead-letter/`), archive sans notifier les faits
-    autres que `unit.failed`, applique pour `unit.failed` un cooldown par
-    source (`nixlab.notify.cooldownSeconds`, défaut 21600 s = 6 h ; état
-    `LAST_SENT_<SOURCE>` dans
-    `/var/lib/nixlab-event-relay/relay-state.env`, 0600), puis sollicite
-    `nixlab-notify` via le socket UNIX `/run/nixlab-notify.sock` avec
-    `socat`. Le succès exige une dernière ligne stdout `OK` ; en cas d'échec
-    ou de service indisponible, le fichier reste dans `inbox/` et est réessayé
-    après 15 s. Le cooldown n'est enregistré qu'après un envoi réussi.
-  - **Service d'envoi** : `nixlab-notify` (`scripts/notify.sh`,
-    `hosts/homelab-01/notify.nix`) est un service de sortie pur. Le socket
-    `nixlab-notify.socket` (`/run/nixlab-notify.sock`, 0660 root:nixlab-events,
-    `Accept=yes`, `ConditionFileNotEmpty=/etc/nixlab/telegram.env`) active
-    `nixlab-notify@.service` à la demande ; chaque instance sandboxée
-    (`DynamicUser`, `ProtectSystem=strict`, `NoNewPrivileges`, capacités
-    vidées, `RestrictAddressFamilies` `AF_UNIX`/`AF_INET`/`AF_INET6`,
-    `LoadCredential=telegram.env:/etc/nixlab/telegram.env`) lit l'événement
-    JSON sur stdin, écrit `OK`/`ERR` sur stdout (socket) et ses journaux sur
-    stderr (journal). Sans le secret, socket et unité sont sautés sans échec
-    et les événements restent dans `inbox/`. Le message HTML reprend les
-    libellés par unité (service, minuterie, surveillance, relais), le résultat
-    traduit, `⏰ Planification : <minuterie>` issu de `triggered_by`, la note
-    « minuterie en échec », jusqu'à deux causes échappées HTML, l'heure locale
-    et la commande `journalctl`. Le jeton n'est jamais dans les arguments de
-    `curl` ni dans les journaux (URL transmise par `--config` sur descripteur).
-    `nixlab-notify --test` envoie un message de test. Aucune alerte de
-    rétablissement en v1. Telegram étant un service externe, ces messages
-    quittent le tailnet : ne jamais y mettre de secret.
+    journal). Il scanne `inbox/` toutes les 2 s (pas d'inotify), valide le
+    JSON (invalide → `dead-letter/`) et archive **tous** les faits valides
+    dans `archive/AAAA/MM/`. Il ne notifie plus : la politique appartient à
+    l'assistant.
+  - **Assistant IA `assistant-01`** : instance Incus minimale (config
+    `containers/assistant/configuration.nix`, `nixosConfigurations.assistant-01`)
+    exécutant `nixlab-assistant.service` (`scripts/assistant.sh`) sous
+    l'utilisateur `assistant`. Un seul processus longue durée :
+    - **Telegram entrant** : `getUpdates` en long polling (5 s), filtre strict
+      `TELEGRAM_CHAT_ID`, file séquentielle, offset persistant
+      `/var/lib/nixlab-assistant/state/telegram-offset` ; un message = un appel
+      `dsh --profile headless --json --approval-policy never` avec reprise de
+      session (`state/session-id`, workspace fixe `/var/lib/nixlab-assistant/workspace`).
+      Réponse finale découpée ≤ 3 500 unités UTF-16 et envoyée via `sendMessage`.
+      Échec DSH → réponse d'erreur à l'utilisateur, détail seulement dans le
+      journal.
+    - **Événements sortants** : surveille `archive/` (lecture seule, curseur
+      `state/event-cursor`, pas de rejeu du passé au premier démarrage).
+      **Par défaut, seuls les avertissements et erreurs sont notifiés** :
+      kinds `*.failed`, `*.warning`, `*.warn`, `*.error`, `*.critical`
+      (`unit.failed` couvre les codes 1 et 2). Les `*.ok` (`health.ok`,
+      `deep.ok`, `watchdog.ok`) restent silencieux mais sont lisibles par l'IA
+      comme contexte. Chaque événement notifiable déclenche un prompt DSH
+      (même session que la conversation) et un message Telegram rédigé par
+      l'IA. Cooldown par source `nixlab.notify.cooldownSeconds` (21600 s = 6 h,
+      fichiers `state/cooldowns/<source>`), enregistré après envoi réussi ;
+      échec → nouvel essai au tour suivant, abandon après 3 tentatives
+      (`state/event-attempts/<id>`).
+    - **Modèle** : DSH `0.3.0-rc.4`, profil `headless`, fournisseur OpenCode Go
+      (`api: openai-completions`, `baseURL:
+      https://opencode.ai/inference/go/openai/v1`), modèle
+      **`beam-contributor`**, configuration livrée par
+      `etc/nixlab/assistant/cordis.patch.yml` (copiée dans `DSH_HOME`).
+      Le binaire **Node officiel 24.22.3** (`node-official.nix`, patché pour
+      NixOS) est requis : l'addon natif `node-addon-require-builtin` de DSH
+      échoue avec les builds Node de nixpkgs. DSH est installé par `npm` dans
+      `/var/lib/nixlab-assistant/dsh` au premier démarrage (version épinglée,
+      persistant ; raccourci assumé, pas encore un `npmPackage` Nix).
+    - **Accès** : l'IA peut lire tout son conteneur (archive d'événements,
+      `/etc/nixlab/NixLab-AGENTS.md`, son état) et exécuter des outils dans le
+      conteneur ; elle n'a pas accès à l'hôte, à Incus, à Vaultwarden ni aux
+      autres secrets. Le jeton Telegram (`TELEGRAM_BOT_TOKEN`) n'est pas
+      transmis au processus DSH enfant ; `OPENCODE_GO_API_KEY` l'est (requis
+      par DSH). Instructions de rôle et règle de non-divulgation des secrets :
+      `containers/assistant/dsh/AGENTS.md` (identité « Qenta »).
+    - **Secrets** : `/etc/nixlab/assistant.env` (0600 root) dans le conteneur,
+      construit par `deploy.sh secrets` à partir de `/etc/nixlab/telegram.env`
+      et `/etc/nixlab/opencode-go.key` (source poste/opérateur
+      `~/.config/nixlab/opencode-go.key`, installée 0600 par `deploy.sh host`).
+      La clé OpenCode Go n'est jamais dans Git ni affichée. Beam Contributor
+      étant un modèle externe gratuit, les messages et événements lui sont
+      envoyés : ne jamais y inclure de secret ; vérifier les conditions
+      OpenCode Go (entraînement/rétention).
+  - **Ancien service d'envoi** : `nixlab-notify` (`scripts/notify.sh`,
+    `hosts/homelab-01/notify.nix`, socket `/run/nixlab-notify.sock`) reste
+    installé et disponible pour `sudo nixlab-notify --test` ou un envoi manuel
+    d'événement JSON, mais n'est plus appelé par le relais ni par l'assistant
+    (il n'est donc plus le chemin de notification des alertes).
 - **Limites connues** : le site IP par CA interne (`tls internal`) n'est
   toujours pas contrôlé ; la joignabilité depuis l'extérieur réel n'est pas
   prouvée depuis l'hôte ; si l'hôte entier est arrêté, aucune sonde ni
@@ -430,25 +458,32 @@ Poste opérateur (Windows)
   stade). Si `nixlab-health.timer` et `nixlab-schedule-watchdog.timer` sont
   arrêtées simultanément, plus rien ne détecte l'absence des tâches planifiées
   (seule une sonde externe le pourrait). Les notifications Telegram dépendent de la disponibilité de Telegram
-  et des relais APNs/FCM ; le cooldown par unité peut retarder un rappel
+  et des relais APNs/FCM ; le cooldown par source peut retarder un rappel
   jusqu'à 6 h après la première alerte. Si le dossier d'événements est
   indisponible ou plein, la publication échoue (journalisée) et l'alerte n'est
-  pas délivrée ; si le relais est arrêté, les faits restent dans `inbox/` et
-  sont traités à son redémarrage ; si Telegram est indisponible, l'événement
-  reste dans `inbox/` et est réessayé (aucune perte). `dead-letter/` conserve
-  les JSON invalides à inspecter.
+  pas délivrée ; si l'archiveur est arrêté, les faits restent dans `inbox/` et
+  sont traités à son redémarrage. Si `assistant-01` ou DSH est arrêté, les
+  événements sont archivés mais **aucune alerte Telegram n'est envoyée** (pas
+  de repli automatique vers `nixlab-notify` en v1) ; au redémarrage, l'assistant
+  reprend les faits non encore notifiés selon son curseur. Si Telegram est
+  indisponible, l'événement est réessayé (3 tentatives) ; le cooldown est
+  appliqué par l'assistant après envoi réussi. `dead-letter/` conserve les JSON
+  invalides à inspecter. L'IA n'a pas de rapport de santé live : elle répond à
+  partir de l'archive et de la documentation ; l'installation DSH via npm
+  suppose l'accès à registry.npmjs.org au premier démarrage.
 
 ---
 
 ## 5. Composition Nix
 
-`flake.nix` définit trois configurations (`nixosConfigurations`) :
+`flake.nix` définit quatre configurations (`nixosConfigurations`) :
 
 | Configuration | Rôle | Artefact |
 | --- | --- | --- |
 | `homelab-01` | Système hôte (Caddy, Incus, SSH, pare-feu) | `system.build.toplevel` |
 | `nixlab-base` | Image NixOS minimale, modèle des instances Incus | `system.build.tarball` |
 | `vault-01` | Configuration de l'instance Vaultwarden | `system.build.toplevel` |
+| `assistant-01` | Assistant IA : DSH (Beam Contributor) + service Telegram, Node officiel patché | `system.build.toplevel` |
 
 - Configurations conteneur = `modules/common.nix` + `modules/container-base.nix`
   + module LXC nixpkgs (`lxc-container.nix`). Le module nixpkgs **Vaultwarden** est
@@ -480,13 +515,19 @@ Poste opérateur (Windows)
   et publie `health.ok`/`deep.ok` en cas de succès.
   `scripts/health.sh` fonctionne aussi en direct depuis le dépôt et est sourcé
   par `deploy.sh` pour partager les sondes de `verify`.
+- `containers/assistant/configuration.nix` (avec `dsh/cordis.patch.yml`,
+  `dsh/AGENTS.md` et `node-official.nix`) déclare `nixlab-assistant.service`,
+  l'utilisateur `assistant`, ses répertoires d'état et les modèles DSH ; les
+  secrets arrivent par `/etc/nixlab/assistant.env` (deploy.sh secrets) ; le
+  montage ro de `/var/lib/nixlab-events` est un device Incus ajouté par
+  `deploy.sh instances`.
 - `hosts/homelab-01/events.nix` (importé par `configuration.nix`) crée le
   groupe `nixlab-events`, le dossier `/var/lib/nixlab-events` (tmpfiles
-  2770 root:nixlab-events : `inbox/`, `archive/`, `dead-letter/`), empaquette
+  2775 root:nixlab-events : `inbox/`, `archive/`, `dead-letter/`), empaquette
   `scripts/event.sh` en CLI `nixlab-event` et `scripts/event-relay.sh` en CLI
-  `nixlab-event-relay`, déclare `nixlab-event-trap@.service` (oneshot sandboxé
-  sans réseau) et `nixlab-event-relay.service` (longue durée, sans réseau ni
-  secret, `Restart=always`). Aucun port publié, aucune route Caddy.
+  `nixlab-event-relay` (archiveur), déclare `nixlab-event-trap@.service`
+  (oneshot sandboxé sans réseau) et `nixlab-event-relay.service` (longue durée,
+  sans réseau ni secret, `Restart=always`). Aucun port publié, aucune route Caddy.
 - `hosts/homelab-01/notify.nix` (importé par `configuration.nix`) empaquette
   `scripts/notify.sh` en CLI `nixlab-notify` (sandbox DynamicUser, jeton via
   LoadCredential), déclare `nixlab-notify.socket` (`/run/nixlab-notify.sock`,
@@ -548,6 +589,7 @@ modules/common.nix (nixlab.*)
 | `network.vaultIp` | `10.20.10.20` |
 | `network.hostLanIp` | `$NIXLAB_SSH_HOST` (impur, depuis `.ssh/connections.conf`) |
 | `instances.vault` | `vault-01` |
+| `instances.assistant` | `assistant-01` (assistant IA Incus) |
 | `image.alias` | `nixlab-nixos` |
 | `image.volume` | `nixlab-vaultwarden` |
 | `image.pool` / `poolSize` | `nixlab-btrfs` / `8GiB` |
@@ -565,7 +607,7 @@ modules/common.nix (nixlab.*)
 | `health.diskWarnPercent` / `health.diskCriticalPercent` | `80` / `90` (% d'occupation ; avertissement / bloquant) |
 | `health.tlsWarnDays` | `14` (jours restants avant expiration d'un certificat public) |
 | `events.dir` / `events.archiveDays` | `/var/lib/nixlab-events` / `30` (rétention des faits archivés) |
-| `notify.cooldownSeconds` | `21600` (6 h ; délai minimal entre deux notifications `unit.failed` pour une même source, appliqué par le relais) |
+| `notify.cooldownSeconds` | `21600` (6 h ; délai minimal entre deux notifications d'événements pour une même source, appliqué par l'assistant) |
 
 Assertions du module : CIDR contenant un point, domaine sans schéma ni sous-domaine,
 rétention locale (`localKeep`) et seuils de fraîcheur (`maxSnapshotAgeSeconds`,
@@ -581,7 +623,7 @@ Les rétentions par cible distante (`day` dans `backup.conf`, facultatif avec
 ## 7. Arborescence et responsabilités
 
 ```text
-flake.nix                          Composition des 3 configurations NixOS
+flake.nix                          Composition des 4 configurations NixOS
 flake.lock                         Épinglage nixpkgs (suivi Git)
 modules/common.nix                 Options nixlab.* partagées (source de vérité)
 modules/container-base.nix         Socle NixOS des conteneurs (admin SSH, root SSH désactivé, sudo NOPASSWD limité à admin)
@@ -592,28 +634,34 @@ hosts/homelab-01/backup.nix        Sauvegardes : timers systemd (snapshot horair
 hosts/homelab-01/health.nix       Santé : CLI nixlab-health, timers léger (15 min) et approfondi (hebdomadaire), verrou flock, outils hôtes de sonde
 hosts/homelab-01/notify.nix       Sortie Telegram : CLI nixlab-notify, socket UNIX Accept=yes, unité sandboxée LoadCredential, hooks OnFailure → trap
 hosts/homelab-01/watchdog.nix     Surveillance des tâches planifiées : CLI nixlab-schedule-watchdog, service + timer 5 min, OnFailure → journal d'événements
-hosts/homelab-01/events.nix       Journal d'événements : CLI nixlab-event (publication), trap OnFailure, relais longue durée vers le socket notify, dossier partagé
+hosts/homelab-01/events.nix       Journal d'événements : CLI nixlab-event (publication), trap OnFailure, archiveur longue durée, dossier partagé 2775/0644
 hosts/homelab-01/tailscale.nix     Tailscale optionnel : client simple, autoconnexion par fichier de clé, sans routing features
 containers/base/configuration.nix  Modèle d'image minimal (DHCP)
 containers/vaultwarden/configuration.nix  Vaultwarden :8222, réseau statique, nftables (22/8222 depuis la passerelle)
+containers/assistant/configuration.nix    Assistant : nixlab-assistant.service (DSH headless + Telegram), Node officiel, état persistant
+containers/assistant/node-official.nix    Node.js officiel 24.22.3 patché NixOS (addon natif DSH)
+containers/assistant/dsh/cordis.patch.yml Provider opencode-go / modèle beam-contributor (sans clé)
+containers/assistant/dsh/AGENTS.md        Instructions de rôle de l'agent (identité Qenta)
 scripts/facts.nix                  Conversion options flake → affectations shell
 scripts/lab.env                    Environnement partagé des scripts (exige nix eval)
 scripts/lib.sh                     Helpers : log/log_warn/die/require_cmd/instance_ready/
                                    wait_instance/incus_instance_ip/volume_path/age_pub
 scripts/bootstrap-host.sh          Préparation hôte : Nix flakes, clés SSH conteneurs, hardware-configuration.nix généré s'il manque
 scripts/build-image.sh             Build tarball → extraction rootfs → import Incus (sudo)
-scripts/deploy.sh                  Orchestration : host image instances secrets configs tailscale verify all ; configs = génération vault-01
+scripts/deploy.sh                  Orchestration : host image instances secrets configs tailscale verify all ; configs = générations vault-01 + assistant-01
 scripts/cleanup.sh                 Nettoyage : temporaires, générations NixOS (garde courant + précédent), images Incus sans alias/non utilisées
 scripts/backup.sh                  CLI nixlab-vault-backup : snapshot froid, export-daily vers cibles déclarées, check-remote, drill, restore, restore-archive, list
 scripts/health.sh                  Sondes partagées verify/nixlab-health (services, Incus, endpoints/TLS, capacité, sauvegardes, --deep)
 scripts/notify.sh                  Service de sortie : événement JSON stdin → message HTML Telegram (OK/ERR sur stdout, jeton hors argv)
 scripts/watchdog.sh                Surveillance des 4 minuteries planifiées (activité et âge) ; échec → unit.failed, succès → watchdog.ok
 scripts/event.sh                   Publication de faits JSON dans le journal d'événements (trap systemd, health.ok, watchdog.ok, publish)
-scripts/event-relay.sh             Détecteur inbox → politique/cooldown → notification via socket UNIX (sans réseau ni secret)
+scripts/event-relay.sh             Archiveur inbox → archive/dead-letter (sans réseau ni secret ; politique et envoi par l'assistant)
+scripts/assistant.sh               Assistant longue durée : Telegram getUpdates/sendMessage, DSH headless persistant, alertes événements (avertissements/erreurs), cooldown
 scripts/setup.ps1                  Parcours PowerShell de préparation + déploiement complet (clé publique destinataire, backup.conf, tailscale.authkey, telegram.env optionnels ; normalise en LF tous les fichiers transférés)
 scripts/bootstrap-windows.ps1      Bootstrap Windows : clone distant (dirname quoté), clé Ed25519, ajout sûr dans authorized_keys (saut de ligne), alias ssh nixlab
 scripts/provision-ssh.sh           Provisionnement des paramètres SSH et de la clé publique
-tests/events-journal.sh            Régression locale : publication, trap, relais (cooldown/retry/dead-letter), rendu notify et jeton hors argv
+tests/events-journal.sh            Régression locale : publication, trap, archiveur (archive/dead-letter), rendu notify et jeton hors argv
+tests/assistant.sh                 Régression locale : amorçage, filtrage chat, session DSH, alertes avertissements/erreurs seuls, cooldown, échec DSH, modèle et absence de secret
 tests/backup-kdrive.sh             Régression : nom stable kDrive, versionning serveur sans purge, rétention des autres cibles
 secrets/caddy.env.example          Exemple sans secret du token DNS Caddy
 secrets/backup.conf.example        Gabarit INI unique : blocs [nom] (rclone + path + day facultatif, 1 par défaut ; pass en clair ; LAN actif, exemple kDrive WebDAV commenté avec mot de passe d'application)
@@ -652,9 +700,9 @@ n'ajoute pas d'étape séparée.
 | --- | --- | --- |
 | `host` | Vérifie `/etc/nixos/hardware-configuration.nix` et le génère via `nixos-generate-config` s'il manque (jamais copié dans le dépôt ; échec s'il reste absent), applique la config NixOS de l'hôte (`nixos-rebuild` : SSH, pare-feu nftables, Caddy/TLS, Incus, Tailscale, notifications Telegram), installe `/etc/nixlab/caddy.env` (0600), `/etc/nixlab/age-recipient.pub` (0644, clé **publique** SSH de l'opérateur depuis `~/.config/nixlab/backup-recipient.pub` ou `NIXLAB_OPERATOR_PUBLIC_KEY_FILE`), `/etc/nixlab/backup.conf` (0640 root:wheel, cibles + rclone) s'il existe, `/etc/nixlab/tailscale.authkey` (0600 root, clé brute sur une ligne) s'il existe et `/etc/nixlab/telegram.env` (0600 root, atomique, jeton BotFather + chat_id validés) s'il existe, depuis `~/.config/nixlab/`. Si la clé Tailscale est présente, démarre `tailscaled`, `tailscaled-autoconnect.service` et `tailscaled-set.service` (nom `nixlab`, Tailscale SSH `--ssh`), puis exige `BackendState=Running` (bloquant, attente 120 s max) et avertit si l'IPv4 Tailscale diffère de `100.64.2.254` ; sans clé, ne touche pas à Tailscale | `nixos-generate-config` et `nixos-rebuild` sur l'hôte ; `secrets/caddy.env` présent sur le poste ; sudo via tty ; fichiers de sauvegarde, clé Tailscale et `telegram.env` optionnels |
 | `image` | Build tarball de `nixlab-base` (qui inclut `modules/container-base.nix`), compare SHA-256 avec l'image Incus, extrait `rootfs/` + import si changé | Nix sur l'hôte ; import = euid root (sudo) |
-| `instances` | Crée `vault-01` + volume `nixlab-vaultwarden` monté sur `/var/lib/vaultwarden` | Image `nixlab-nixos` importée |
-| `secrets` | Génère `ADMIN_TOKEN` aléatoire sur l'hôte (`~/.config/nixlab/vaultwarden.env`, 0600) et le pousse dans l'instance (0600) | Instance démarrée |
-| `configs` | Build toplevel `vault-01` (`nix build --impure`), `nix copy` de la clôture par SSH **via `admin`** (`ssh://admin@ip`, `NIX_SSHOPTS` fournit clé + port ; root SSH retiré), puis dans le conteneur `nix-env --profile /nix/var/nix/profiles/system --set "$toplevel"` (chaque déploiement = nouvelle génération de rollback), puis `switch-to-configuration` | Clés SSH conteneurs en place ; `admin` dans `trusted-users` ; secret déjà distribué |
+| `instances` | Crée `vault-01` + volume `nixlab-vaultwarden` monté sur `/var/lib/vaultwarden` ; crée `assistant-01` depuis `nixlab-nixos`, rend le journal lisible (2775/0644), monte `/var/lib/nixlab-events` en lecture seule (device `events`, `readonly=true`), limites 1 GiB / 1 CPU | Image `nixlab-nixos` importée |
+| `secrets` | Génère `ADMIN_TOKEN` aléatoire sur l'hôte (`~/.config/nixlab/vaultwarden.env`, 0600) et le pousse dans `vault-01` ; construit `/etc/nixlab/assistant.env` (bot Telegram + clé OpenCode Go) et le pousse dans `assistant-01` (0600 root) | Instances démarrées ; `/etc/nixlab/telegram.env` et `/etc/nixlab/opencode-go.key` présents sur l'hôte |
+| `configs` | Build toplevel `vault-01` et `assistant-01` (`nix build --impure`), `nix copy` de chaque clôture par SSH **via `admin`** (`ssh://admin@ip`, `NIX_SSHOPTS` fournit clé + port ; root SSH retiré), puis dans chaque conteneur `nix-env --profile /nix/var/nix/profiles/system --set "$toplevel"` (chaque déploiement = nouvelle génération de rollback), puis `switch-to-configuration` | Clés SSH conteneurs en place ; `admin` dans `trusted-users` ; secrets déjà distribués |
 | `tailscale` | Installe `/etc/nixlab/tailscale.authkey` depuis `~/.config/nixlab/tailscale.authkey` si fournie (validation + 0600, écriture atomique), puis démarre `tailscaled`, `tailscaled-autoconnect.service` et `tailscaled-set.service` **sans rebuild**, attend `BackendState=Running` (120 s max, bloquant), applique le nom `nixlab` et active Tailscale SSH (`--ssh`) ; avertit si l'IPv4 Tailscale diffère de `100.64.2.254`. Ne touche ni aux conteneurs ni aux autres services. Sans clé (source ou `/etc`) : échec avec consigne | Configuration hôte déjà déployée (module `tailscale.nix`, unités `tailscaled-autoconnect.service` et `tailscaled-set.service` présentes) ; clé Tailscale sur l'hôte ou dans `~/.config/nixlab/` ; `jq` ; sudo via tty |
 | `verify` | Prend d'abord le verrou `flock` partagé `/var/lib/nixlab/health.lock` (attente max 30 s via `NIXLAB_HEALTH_VERIFY_LOCK_WAIT`, échec clair s'il reste tenu), puis contrôles **bloquants** (sondes partagées `scripts/health.sh`) : état systemd `vault-01` = `running`, `vaultwarden` et `caddy` actifs, Vaultwarden joignable en direct et via Caddy sur `/` et sur la sonde applicative `/alive`, TLS public validé **sans `-k`** (vault + incus), UI Incus `200` via Caddy, redirection HTTP 80→HTTPS = `301` **avec destination conforme** à l'URL HTTPS publique de Vaultwarden, négatif `HOST_LAN_IP:8222` refusé, `incusd` n'écoute que sur le loopback (`ss -ltnp`, processus `incusd`) et l'UI Incus renvoie `403` depuis `vault-01` (source réelle du bridge, `curl --resolve`, TLS public validé), capacité `/` et pool Incus sous `diskWarnPercent`/`diskCriticalPercent` (dépassement du seuil critique = échec, seuil d'avertissement = `log_warn` non bloquant), **Tailscale si `/etc/nixlab/tailscale.authkey` est installé** (`tailscaled` actif et `BackendState=Running`, sinon ignoré ; avertit si l'IPv4 Tailscale diffère de `100.64.2.254`), tâches planifiées (minuteries actives et récentes, watchdog actif et récent, dernier contrôle approfondi réussi ou dans sa grâce), sauvegardes (fraîcheur snapshot ≤ `maxSnapshotAgeSeconds` et de chaque cible active ≤ `maxArchiveAgeSeconds` via `/var/lib/nixlab/backup-state.env` ; absence jamais observée : simple information pendant la grâce `maxSnapshotAgeSeconds`/`maxArchiveAgeSeconds` mémorisée dans `/var/lib/nixlab/health-state.env`, puis **échec bloquant** au-delà ; aucune cible active = même règle de grâce puis échec), certificats publics proches de l'expiration (< `tlsWarnDays`) signalés en avertissement non bloquant ; libère le verrou, liste des snapshots. Site IP interne (CA locale) **non** contrôlé ; drill et archives distantes réservés au contrôle hebdomadaire `nixlab-health --deep` | Déploiement effectué ; DNS public et certificats ACME valides ; Tailscale connecté s'il est configuré ; aucun autre contrôle de santé ne doit détenir le verrou plus de 30 s (sinon réessayer) |
 | `all` | Les six étapes dans l'ordre (`host` inclut Tailscale s'il est configuré) | Réservé à l'installation / déploiement complet |
@@ -677,6 +725,39 @@ n'ajoute pas d'étape séparée.
   ou le fichier d'état concerné), puis reconstruire depuis le dépôt avec l'étape
   `deploy.sh` adaptée.
 - Incus attend un **répertoire** extrait `rootfs/`, pas un fichier nommé `rootfs`.
+
+### Assistant IA (`assistant-01`, `scripts/assistant.sh`)
+
+Instance dédiée créée par `deploy.sh instances` ; configuration
+`containers/assistant/configuration.nix` + `node-official.nix` (Node officiel
+24.22.3 patché NixOS pour l'addon natif DSH). `nixlab-assistant.service`
+(utilisateur `assistant`, `ProtectSystem=strict`, écriture limitée à
+`/var/lib/nixlab-assistant`) :
+
+- démarre en installant DSH `0.3.0-rc.4` par `npm` dans
+  `/var/lib/nixlab-assistant/dsh` s'il manque (première fois ~3 min, ~830 Mo) ;
+- copie les modèles Nix `/etc/nixlab/assistant/{cordis.patch.yml,AGENTS.md}`
+  dans `DSH_HOME=/var/lib/nixlab-assistant/dsh-home` ;
+- interroge Telegram (`getUpdates`, long polling 5 s), traite uniquement le chat
+  `TELEGRAM_CHAT_ID`, appelle DSH en headless par message (session persistante
+  `state/session-id`), envoie la réponse finale découpée ≤ 3 500 unités ;
+- notifie les événements notifiables (`*.failed`, `*.warning`, `*.warn`,
+  `*.error`, `*.critical`) détectés dans l'archive montée ro, avec cooldown par
+  source dans `state/cooldowns/` (6 h) et 3 tentatives max par fait ; les
+  `*.ok` ne sont jamais poussés par défaut ;
+- le jeton Telegram n'est pas transmis au processus DSH enfant ;
+  `OPENCODE_GO_API_KEY` l'est (exigé par DSH). L'IA lit tout le conteneur
+  (archive, `/etc/nixlab/NixLab-AGENTS.md`, état) mais rien de l'hôte.
+
+Diagnostic : `sudo incus exec assistant-01 -- journalctl -u nixlab-assistant -n 80`
+(ne pas afficher les secrets), `sudo incus exec assistant-01 -- systemctl status
+nixlab-assistant`, `sudo incus exec assistant-01 -- ls /var/lib/nixlab-assistant/state`.
+Tests locaux : `bash tests/assistant.sh` (doublures DSH/curl, aucun envoi réel)
+et `bash tests/events-journal.sh` ; sur l'hôte, `python3` est requis par le test
+assistant (ex. `nix shell nixpkgs#python3 --command bash tests/assistant.sh`).
+`deploy.sh verify` vérifie le service actif, la lisibilité de l'archive et le
+montage `readonly=true`. Première installation DSH : ~3 min et ~1 GiB disque ;
+`limits.memory=1GiB` suffit (pic mesuré ~935 Mo pendant npm).
 
 ### Nettoyage (`scripts/cleanup.sh`)
 
