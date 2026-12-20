@@ -3,7 +3,8 @@
 # ou après un changement) et le paquet `nixlab-health` (fonctionnement normal).
 #
 # Contrôles légers (toutes les 15 min par défaut) :
-#   - services : vault-01/systemd « running », vaultwarden, Caddy, Tailscale
+#   - services : vault-01/systemd « running », vaultwarden, assistant-01
+#     (nixlab-assistant.service actif), Caddy, relais d'événements, Tailscale
 #     s'il est configuré ;
 #   - exposition Incus : incusd n'écoute que sur le loopback et l'UI Incus
 #     répond 403 à une source du bridge Incus ;
@@ -11,10 +12,9 @@
 #     UI Incus publique via Caddy (TLS validé), redirection 301 de l'IP LAN
 #     vers l'URL HTTPS publique, expiration des certificats publics ;
 #   - capacité : occupation du système de fichiers hôte et du pool Incus ;
-#   - sauvegardes : minuteries actives, services non en échec, fraîcheur du
-#     dernier snapshot et de chaque cible active, et absence anormalement
-#     prolongée d'une sauvegarde (grâce persistée dans
-#     /var/lib/nixlab/health-state.env, non secret).
+#   - sauvegardes : minuteries actives, fraîcheur du dernier snapshot et de
+#     chaque cible active, et absence anormalement prolongée d'une sauvegarde
+#     (grâce persistée dans /var/lib/nixlab/health-state.env, non secret).
 #
 # Contrôle approfondi (`nixlab-health --deep`, hebdomadaire) : drill
 # d'intégrité SQLite du dernier snapshot et présence de la dernière archive
@@ -30,9 +30,10 @@
 # Codes de retour de `nixlab-health` : 0 santé OK ; 1 échec bloquant (die) ;
 # 2 au moins un avertissement (seuil disque d'avertissement, certificat proche
 # de l'expiration) — systemd marque le service en échec dans les deux derniers
-# cas. Une invocation qui trouve le verrou de santé déjà tenu est ignorée avec
-# le code 0 (un contrôle est déjà en cours) ; `deploy.sh verify` attend le
-# verrou avant de commencer ses sondes.
+# cas. Une invocation légère qui trouve le verrou de santé déjà tenu est
+# ignorée avec le code 0 (un contrôle est déjà en cours) ; `--deep` attend le
+# verrou de façon bornée (60 s par défaut) puis échoue s'il reste tenu ;
+# `deploy.sh verify` attend le verrou avant de commencer ses sondes.
 set -euo pipefail
 
 LOG_PREFIX="${LOG_PREFIX:-health}"
@@ -49,6 +50,10 @@ NIXLAB_TAILSCALE_AUTHKEY_FILE="${NIXLAB_TAILSCALE_AUTHKEY_FILE:-/etc/nixlab/tail
 NIXLAB_HEALTH_LOCK_FILE="${NIXLAB_HEALTH_LOCK_FILE:-/var/lib/nixlab/health.lock}"
 # Attente maximale de `deploy.sh verify` pour obtenir le verrou (0 = non bloquant).
 NIXLAB_HEALTH_VERIFY_LOCK_WAIT="${NIXLAB_HEALTH_VERIFY_LOCK_WAIT:-30}"
+# Attente maximale du contrôle approfondi (`--deep`) pour obtenir le verrou :
+# contrairement au tick léger (ignoré sans échec), il doit échouer s'il reste
+# tenu, sinon un contrôle hebdomadaire pourrait être sauté indéfiniment.
+NIXLAB_HEALTH_DEEP_LOCK_WAIT="${NIXLAB_HEALTH_DEEP_LOCK_WAIT:-60}"
 _HEALTH_LOCK_FD=""
 _HEALTH_LOCK_HELD=0
 
@@ -76,7 +81,8 @@ Usage : nixlab-health [--deep]
 
 Codes de retour : 0 santé OK ; 1 échec bloquant ; 2 avertissement(s).
 Une seule exécution de contrôle à la fois (verrou /var/lib/nixlab/health.lock) :
-si un contrôle est déjà en cours, cette invocation est ignorée avec le code 0.
+si un contrôle est déjà en cours, le contrôle léger est ignoré avec le code 0 ;
+le contrôle approfondi attend jusqu'à 60 s puis échoue si le verrou reste tenu.
 USAGE
 }
 
@@ -327,6 +333,12 @@ health_check_services() {
   fi
   log "OK : vaultwarden actif dans $inst"
 
+  log "service assistant dans l'instance $ASSISTANT_INSTANCE :"
+  if ! incus exec "$ASSISTANT_INSTANCE" -- systemctl is-active --quiet nixlab-assistant.service; then
+    die "service nixlab-assistant inactif dans $ASSISTANT_INSTANCE — voir « incus exec $ASSISTANT_INSTANCE -- systemctl status nixlab-assistant.service »"
+  fi
+  log "OK : nixlab-assistant actif dans $ASSISTANT_INSTANCE"
+
   log "service Caddy sur l'hôte :"
   systemctl is-active --quiet caddy \
     || die "service caddy inactif sur l'hôte — voir « systemctl status caddy » et « journalctl -u caddy »"
@@ -557,7 +569,7 @@ _health_timer_fresh() { # _health_timer_fresh <minuterie.timer> <max_age_s> <lib
 }
 
 health_check_scheduled_tasks() { # [deep_en_cours=0|1]
-  local deep_run="${1:-0}" timer unit epoch now age
+  local deep_run="${1:-0}" timer epoch now age
   local -a timers=(
     nixlab-health.timer
     nixlab-health-deep.timer
@@ -577,21 +589,10 @@ health_check_scheduled_tasks() { # [deep_en_cours=0|1]
       die "minuterie planifiée inactive ou en échec : $timer — les exécutions planifiées ne seront plus lancées (voir systemctl status $timer)"
     fi
   done
-  for unit in nixlab-health-deep.service nixlab-vault-snapshot.service nixlab-vault-export.service; do
-    if systemctl is-failed --quiet "$unit"; then
-      # Code 2 = avertissement (le service reste « failed » côté systemd tant
-      # qu'il n'a pas réussi) : l'alerte dédiée au contrôle approfondi est déjà
-      # émise par son OnFailure, et les seuils (capacité, TLS) sont contrôlés à
-      # chaque tick léger. Ne pas transformer cet avertissement en échec
-      # bloquant qui condamnerait tous les ticks légers suivants.
-      if [ "$unit" = "nixlab-health-deep.service" ] \
-        && [ "$(systemctl show "$unit" -p ExecMainStatus --value 2>/dev/null || true)" = "2" ]; then
-        log "OK avec avertissements : dernier contrôle approfondi terminé avec le code 2 (alerte dédiée, pas un échec)"
-        continue
-      fi
-      die "dernière exécution planifiée en échec : $unit (journalctl -u $unit)"
-    fi
-  done
+  # Ne pas tester ici `is-failed` sur snapshot/export/deep : un échec ferait
+  # mourir le tick avant les sondes Incus/TLS/capacité/fraîcheur. Ces échecs
+  # restent couverts par OnFailure= (unit.failed), health_check_backup_freshness,
+  # LAST_DEEP_OK_EPOCH et le watchdog.
 
   # Déclenchements récents des contrôles de santé et de la surveillance. Les
   # sauvegardes sont vérifiées plus finement par leur état de succès
@@ -727,7 +728,13 @@ nixlab_health_main() {
   esac
 
   health_require_tools
-  if ! health_lock_acquire 0; then
+  if [ "$deep" -eq 1 ]; then
+    # Le contrôle approfondi ne doit pas être sauté silencieusement : il attend
+    # le verrou de façon bornée puis échoue s'il reste tenu.
+    if ! health_lock_acquire "$NIXLAB_HEALTH_DEEP_LOCK_WAIT"; then
+      die "verrou de santé $NIXLAB_HEALTH_LOCK_FILE encore tenu après ${NIXLAB_HEALTH_DEEP_LOCK_WAIT}s : contrôle approfondi abandonné (un autre contrôle est en cours)"
+    fi
+  elif ! health_lock_acquire 0; then
     log "une autre exécution de santé est en cours (verrou $NIXLAB_HEALTH_LOCK_FILE) : contrôle ignoré sans échec"
     return 0
   fi

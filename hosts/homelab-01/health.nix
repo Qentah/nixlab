@@ -48,6 +48,7 @@ let
     export HOST_LAN_IP=${lib.escapeShellArg cfg.network.hostLanIp}
     export POOL=${lib.escapeShellArg cfg.image.pool}
     export VAULT_INSTANCE=${lib.escapeShellArg cfg.instances.vault}
+    export ASSISTANT_INSTANCE=${lib.escapeShellArg cfg.instances.assistant}
     export VAULT_IP=${lib.escapeShellArg cfg.network.vaultIp}
     export VAULTWARDEN_PORT=${toString cfg.vaultwardenPort}
     export INCUS_UI_PORT=${toString cfg.incusUiPort}
