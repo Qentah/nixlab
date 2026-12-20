@@ -98,10 +98,11 @@ Usage : nixlab-vault-backup <sous-commande>
                        téléchargement de l'archive ; ne remplace pas un drill)
   drill [snapshot]     vérifie l'intégrité SQLite d'un snapshot sans toucher à la prod
   restore <snapshot>   restaure le volume Vaultwarden depuis un snapshot (destructif)
-  restore-archive <cible|fichier> [clé-privée-SSH|age] [dossier-sortie]
+  restore-archive <cible|fichier> [<clé-privée-SSH|age>] [<dossier-sortie>]
                        télécharge/vérifie (SHA-256), déchiffre age, décompresse zstd,
                        extrait et contrôle l'intégrité SQLite (drill hors site) ;
-                       <cible> est un nom déclaré dans backup.conf ;
+                       <cible> est un nom déclaré dans backup.conf, <fichier> une
+                       archive locale .tar.zst.age accompagnée de son .sha256 ;
                        avec dossier-sortie, y dépose volume.tar (0600) pour import
   help                 affiche cette aide
 
@@ -242,6 +243,20 @@ snapshot_epoch() { # snapshot_epoch <nom>
   date -u -d "${BASH_REMATCH[1]}-${BASH_REMATCH[2]}-${BASH_REMATCH[3]} ${BASH_REMATCH[4]}:${BASH_REMATCH[5]}:${BASH_REMATCH[6]} UTC" +%s
 }
 
+# Filtre (stdin → stdout) les seuls noms strictement horodatés
+# « ${SNAPSHOT_PREFIX}-AAAAMMJJTHHMMSSZ ». Un snapshot manuel préfixé mais non
+# horodaté est ignoré par l'export/le drill, la rétention et la purge : il ne
+# bloque plus la sélection et ne consomme aucun slot.
+_filter_timestamped_snapshots() {
+  awk -v p="${SNAPSHOT_PREFIX}-" '
+    index($0, p) == 1 {
+      rest = substr($0, length(p) + 1)
+      if (length(rest) != 16 || substr(rest, 9, 1) != "T" || substr(rest, 16, 1) != "Z") next
+      if (substr(rest, 1, 8) !~ /^[0-9]+$/ || substr(rest, 10, 6) !~ /^[0-9]+$/) next
+      print
+    }'
+}
+
 # Met à jour atomiquement une clé du fichier d'état non secret (lu par
 # deploy.sh verify). N'échoue jamais la sauvegarde : avertit si l'écriture est
 # impossible.
@@ -277,16 +292,19 @@ list_volume_snapshots() {
     | jq -r --arg prefix "${VOLUME_NAME}/" '.[] | .name | ltrimstr($prefix)'
 }
 
-# Dernier snapshot correspondant à SNAPSHOT_PREFIX (tri lexicographique UTC).
+# Dernier snapshot strictement horodaté « SNAPSHOT_PREFIX-AAAAMMJJTHHMMSSZ »
+# (tri lexicographique UTC) ; les snapshots manuels préfixés mais non horodatés
+# sont ignorés.
 latest_prefixed_snapshot() {
   local listing
   listing="$(list_volume_snapshots)" || die "impossible de lister les snapshots de $POOL/$VOLUME_NAME"
   local latest
   latest="$(printf '%s\n' "$listing" \
-    | awk -v p="${SNAPSHOT_PREFIX}-" 'index($0, p) == 1' \
+    | _filter_timestamped_snapshots \
     | LC_ALL=C sort \
     | tail -n 1)"
-  [ -n "$latest" ] || die "aucun snapshot « ${SNAPSHOT_PREFIX}-* » trouvé pour $POOL/$VOLUME_NAME"
+  [ -n "$latest" ] \
+    || die "aucun snapshot horodaté « ${SNAPSHOT_PREFIX}-AAAAMMJJTHHMMSSZ » trouvé pour $POOL/$VOLUME_NAME"
   printf '%s\n' "$latest"
 }
 
@@ -348,8 +366,9 @@ restore_service_after_snapshot() {
 # ----------------------------------------------------------------------------
 
 # Rétention locale : conserve au maximum <keep> snapshots horaires ET supprime
-# ceux de plus de <keep> heures (7 j = 168 h avec LOCAL_KEEP=168). Ne touche
-# jamais aux snapshots sans le préfixe SNAPSHOT_PREFIX.
+# ceux de plus de <keep> heures (7 j = 168 h avec LOCAL_KEEP=168). Seuls les
+# snapshots strictement horodatés sont comptés/supprimés ; les snapshots manuels
+# (sans le préfixe ou préfixés mais non horodatés) sont préservés.
 prune_local_snapshots() { # prune_local_snapshots <keep>
   local keep="$1"
   local max_age=$((keep * 3600))
@@ -360,7 +379,7 @@ prune_local_snapshots() { # prune_local_snapshots <keep>
   local snapshots=()
   if [ -n "$listing" ]; then
     mapfile -t snapshots < <(printf '%s\n' "$listing" \
-      | awk -v p="${SNAPSHOT_PREFIX}-" 'index($0, p) == 1' \
+      | _filter_timestamped_snapshots \
       | LC_ALL=C sort -r)
   fi
 
@@ -417,6 +436,8 @@ cmd_snapshot() {
   fi
 
   _backup_service_stopped=0
+  # Trap EXIT : bash l'exécute aussi sur SIGTERM (timeout systemd), donc
+  # Vaultwarden est redémarré même si le snapshot est interrompu.
   trap restore_service_after_snapshot EXIT
 
   if incus exec "$VAULT_INSTANCE" -- systemctl is-active --quiet vaultwarden; then
@@ -986,7 +1007,7 @@ nixlab_backup_main() {
       ;;
     restore-archive)
       [ "$#" -ge 2 ] && [ "$#" -le 4 ] \
-        || die "usage : nixlab-vault-backup restore-archive <lan|webdav|fichier> [<clé-privée-SSH|age>] [<dossier-sortie>]"
+        || die "usage : nixlab-vault-backup restore-archive <cible|fichier> [<clé-privée-SSH|age>] [<dossier-sortie>]"
       cmd_restore_archive "${2:-}" "${3:-}" "${4:-}"
       ;;
     help|-h|--help)
