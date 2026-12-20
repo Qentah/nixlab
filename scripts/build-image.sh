@@ -33,7 +33,7 @@ require_cmd jq
 require_cmd sha256sum
 require_cmd tar
 
-[ -r "$NIXLAB_AUTHORIZED_KEYS_FILE" ] || die "fichier de clés publiques absent : lancer scripts/bootstrap-host.sh après scripts/provision-ssh.sh"
+[ -r "$NIXLAB_AUTHORIZED_KEYS_FILE" ] || die "fichier de clés publiques absent : lancer scripts/bootstrap-host.sh (via setup.ps1 ou sur l'hôte)"
 export NIXLAB_CONTAINER_SSH_PUBLIC_KEY_FILE="$NIXLAB_AUTHORIZED_KEYS_FILE"
 
 cd "$REPO_DIR"
