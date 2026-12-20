@@ -135,7 +135,7 @@ add_event() { # <id> <kind> <source> [exec_status]
 
 run_assistant() { # <logname>
   local log="$WORK/$1.log" rc=0
-  : > "$FAKE_TG_UPDATES_DONE"
+  rm -f "$FAKE_TG_UPDATES_DONE"
   NIXLAB_ASSISTANT_MAX_LOOPS=1 bash scripts/assistant.sh > "$log" 2>&1 || rc=$?
   [ "$rc" -eq 0 ] || { cat "$log" >&2; fail "assistant.sh a échoué (rc=$rc) — voir $1.log"; }
 }
@@ -189,6 +189,7 @@ pass "messages filtrés par chat, session DSH reprise, seuls unit.failed notifi�
 echo "=== 3. cooldown par source et silence des battements de cœur ==="
 add_event "20261220T000400Z-nixlab-health.service-eeee" unit.failed nixlab-health.service 2
 add_event "20261220T000500Z-nixlab-schedule-watchdog.service-ffff" watchdog.ok nixlab-schedule-watchdog.service 0
+rm -f "$FAKE_TG_UPDATES_FILE"
 call_before="$(dsh_calls)"
 run_assistant "run-cooldown"
 [ "$(sent_count)" -eq 4 ] || fail "le cooldown doit empêcher un second envoi pour la même source"
