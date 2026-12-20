@@ -2,7 +2,7 @@
 # Nettoyage NixLab : supprime les générations NixOS obsolètes, le store Nix
 # inaccessible, les caches de build, les liens result et les images Incus
 # temporaires. Conserve TOUJOURS la génération NixOS courante ET la précédente
-# (hôte et vault-01) pour permettre un rollback manuel.
+# (hôte, vault-01 et assistant-01) pour permettre un rollback manuel.
 #
 # Usage : scripts/cleanup.sh [--dry-run]
 #   --dry-run, -n : affiche le plan sans rien modifier
@@ -17,17 +17,19 @@ usage() {
   cat <<'EOF'
 Usage : scripts/cleanup.sh [--dry-run]
 
-Nettoie les éléments temporaires du lab NixLab sur l'hôte et dans vault-01 :
+Nettoie les éléments temporaires du lab NixLab sur l'hôte et dans les conteneurs
+NixOS (vault-01, assistant-01) :
   - générations NixOS obsolètes (la courante et la précédente sont conservées),
-    puis mise à jour du menu GRUB (hôte) ;
-  - store Nix inaccessible (nix store gc) de l'hôte et de vault-01 ;
+    puis mise à jour du menu GRUB (hôte) et GC du store Nix de chaque conteneur ;
+  - cache npm régénérable de assistant-01 (.npm/_cacache, .npm/_logs) ;
   - cache de build du dépôt (.cache), liens result/result-* du dépôt,
     cache d'évaluation Nix de l'opérateur (~/.cache/nix), /tmp/nixlab-* ;
   - images Incus sans alias ET non référencées par une instance.
 
 Sont toujours conservés : secrets et configurations, volume Vaultwarden,
 snapshots et sauvegardes, instances Incus, images Incus avec alias ou utilisées,
-etc. Le script n'effectue aucun rollback automatique.
+installation DSH et état/workspace de l'assistant, etc. Le script n'effectue
+aucun rollback automatique.
 
 Options :
   -n, --dry-run   affiche le plan sans aucune modification
@@ -56,6 +58,7 @@ require_cmd sudo
 
 PROFILES_DIR="/nix/var/nix/profiles"
 SYSTEM_PROFILE="$PROFILES_DIR/system"
+ASSISTANT_NPM_CACHE_ROOT="/var/lib/nixlab-assistant/.npm"
 
 # --- Aides générations -------------------------------------------------------
 # Renseigne PREVIOUS_KEPT et GENERATIONS_TO_DELETE : garde la génération
@@ -121,6 +124,96 @@ remove_paths() { # remove_paths <description> <chemins...>
   fi
 }
 
+# Purge uniquement les caches npm régénérables de l'assistant : ni dsh/, ni
+# son workspace (profil Chromium/Pinchtab inclus) ne sont touchés.
+cleanup_assistant_npm_cache() { # cleanup_assistant_npm_cache <instance>
+  local inst="$1" path
+  for path in "$ASSISTANT_NPM_CACHE_ROOT/_cacache" "$ASSISTANT_NPM_CACHE_ROOT/_logs"; do
+    if incus exec "$inst" -- test -e "$path" >/dev/null 2>&1; then
+      if [ "$DRY_RUN" -eq 1 ]; then
+        log "[dry-run] supprimerait le cache npm régénérable $inst:$path"
+      else
+        incus exec "$inst" -- rm -rf -- "$path"
+        log "supprimé : cache npm régénérable $inst:$path"
+      fi
+    fi
+  done
+}
+
+# Élague un conteneur NixOS puis lance son GC. En cas de profil désynchronisé,
+# la configuration courante est d'abord enregistrée comme nouvelle génération.
+cleanup_container() { # cleanup_container <instance>
+  local inst="$1" status runtime profile_target current_link current needs_sync=0 previous=""
+  local -a gens=() to_delete=()
+  status="$(incus list "$inst" --format json 2>/dev/null | jq -r '.[0].status // empty' 2>/dev/null || true)"
+  if [ "$status" != "Running" ]; then
+    log_warn "instance $inst absente ou non démarrée (${status:-absente}) : profil et store du conteneur non nettoyés"
+    return 0
+  fi
+  runtime="$(incus exec "$inst" -- readlink -f /run/current-system 2>/dev/null || true)"
+  if [ -z "$runtime" ]; then
+    log_warn "impossible de lire /run/current-system dans $inst : profil et store du conteneur non nettoyés"
+    return 0
+  fi
+  profile_target="$(incus exec "$inst" -- readlink -f "$SYSTEM_PROFILE" 2>/dev/null || true)"
+  if [ "$runtime" != "$profile_target" ]; then
+    needs_sync=1
+    log "$inst : la configuration courante n'est pas dans le profil NixOS ; elle y sera enregistrée avant purge pour préserver le rollback…"
+    if [ "$DRY_RUN" -eq 0 ]; then
+      incus exec "$inst" -- nix-env --profile "$SYSTEM_PROFILE" --set "$runtime"
+      needs_sync=0
+    fi
+  fi
+  current_link="$(incus exec "$inst" -- readlink "$SYSTEM_PROFILE" 2>/dev/null || true)"
+  current="$(current_generation "$current_link" || true)"
+  [ -n "$current" ] || die "génération courante illisible dans $inst ($current_link)"
+  mapfile -t gens < <(
+    incus exec "$inst" -- ls "$PROFILES_DIR" 2>/dev/null \
+      | sed -n 's/^system-\([0-9][0-9]*\)-link$/\1/p' | sort -n
+  )
+  if [ "$needs_sync" -eq 1 ] && [ "$DRY_RUN" -eq 1 ]; then
+    # Le profil n'a pas été muté en dry-run : la prochaine génération sera
+    # N+1 (courante) et N (précédente) sera conservée.
+    previous="$current"
+    current=$((current + 1))
+    for g in "${gens[@]}"; do
+      if [ "$g" -lt "$current" ] && [ "$g" -ne "$previous" ]; then to_delete+=("$g"); fi
+    done
+  else
+    plan_generation_prune "$current" "${gens[@]}"
+    previous="$PREVIOUS_KEPT"
+    to_delete=("${GENERATIONS_TO_DELETE[@]}")
+  fi
+  log "générations NixOS $inst : courante=$current, précédente conservée=${previous:-aucune}, à supprimer=${to_delete[*]:-aucune}"
+  if [ -z "$previous" ]; then
+    log_warn "aucune génération précédente dans $inst : rollback conteneur indisponible"
+  fi
+  if [ "${#to_delete[@]}" -gt 0 ]; then
+    if [ "$DRY_RUN" -eq 1 ]; then
+      log "[dry-run] supprimerait les générations NixOS $inst : ${to_delete[*]}"
+    else
+      incus exec "$inst" -- nix-env --profile "$SYSTEM_PROFILE" --delete-generations "${to_delete[@]}"
+      log "générations NixOS $inst supprimées : ${to_delete[*]}"
+      incus exec "$inst" -- test -L "$PROFILES_DIR/system-$current-link" \
+        || die "génération courante $inst absente après purge (rollback menacé)"
+      if [ -n "$previous" ]; then
+        incus exec "$inst" -- test -L "$PROFILES_DIR/system-$previous-link" \
+          || die "génération précédente $inst absente après purge (rollback menacé)"
+      fi
+    fi
+  fi
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log "[dry-run] lancerait nix store gc dans $inst"
+  else
+    log "nettoyage du store Nix de $inst (nix store gc)…"
+    incus exec "$inst" -- nix store gc 2>&1 | tail -n 3
+  fi
+  if [ "$inst" = "$ASSISTANT_INSTANCE" ]; then
+    cleanup_assistant_npm_cache "$inst"
+  fi
+  CLEANED_GENERATIONS+=" ; $inst=$current${previous:+,$previous}"
+}
+
 if [ "$DRY_RUN" -eq 1 ]; then log "mode dry-run : aucune modification ne sera effectuée"; fi
 
 # --- Plan : générations de l'hôte -------------------------------------------
@@ -135,6 +228,7 @@ log "générations NixOS hôte : courante=$HOST_CURRENT, précédente conservée
 if [ -z "$HOST_PREVIOUS" ]; then
   log_warn "aucune génération hôte antérieure à la courante : rollback hôte indisponible"
 fi
+CLEANED_GENERATIONS="hôte=$HOST_CURRENT${HOST_PREVIOUS:+,$HOST_PREVIOUS}"
 
 # --- Plan : images Incus temporaires ----------------------------------------
 # Une image est conservée si elle porte au moins un alias OU si une instance
@@ -151,55 +245,10 @@ mapfile -t STALE_IMAGES < <(
 )
 log "images Incus temporaires (sans alias, non utilisées) : ${STALE_IMAGES[*]:-aucune}"
 
-# --- Plan : générations de vault-01 -----------------------------------------
-VAULT_STATUS="$(incus list "$VAULT_INSTANCE" --format json 2>/dev/null | jq -r '.[0].status // empty' 2>/dev/null || true)"
-VAULT_AVAILABLE=0
-VAULT_NEEDS_SYNC=0
-VAULT_CURRENT=""
-VAULT_PREVIOUS=""
-VAULT_DELETE=()
-if [ "$VAULT_STATUS" = "Running" ]; then
-  VAULT_RUNTIME="$(incus exec "$VAULT_INSTANCE" -- readlink -f /run/current-system 2>/dev/null || true)"
-  VAULT_PROFILE_TARGET="$(incus exec "$VAULT_INSTANCE" -- readlink -f /nix/var/nix/profiles/system 2>/dev/null || true)"
-  if [ -z "$VAULT_RUNTIME" ]; then
-    log_warn "impossible de lire /run/current-system dans $VAULT_INSTANCE : profil et store du conteneur non nettoyés"
-  else
-    VAULT_AVAILABLE=1
-    if [ "$VAULT_RUNTIME" != "$VAULT_PROFILE_TARGET" ]; then
-      VAULT_NEEDS_SYNC=1
-      log "$VAULT_INSTANCE : la configuration courante n'est pas dans le profil NixOS ; elle y sera enregistrée avant purge pour préserver le rollback…"
-      if [ "$DRY_RUN" -eq 0 ]; then
-        incus exec "$VAULT_INSTANCE" -- nix-env --profile "$PROFILES_DIR/system" --set "$VAULT_RUNTIME"
-      fi
-    fi
-    VAULT_CURRENT_LINK="$(incus exec "$VAULT_INSTANCE" -- readlink "$SYSTEM_PROFILE" 2>/dev/null || true)"
-    VAULT_CURRENT="$(current_generation "$VAULT_CURRENT_LINK" || true)"
-    [ -n "$VAULT_CURRENT" ] || die "génération courante illisible dans $VAULT_INSTANCE ($VAULT_CURRENT_LINK)"
-    mapfile -t VAULT_GENS < <(
-      incus exec "$VAULT_INSTANCE" -- ls "$PROFILES_DIR" 2>/dev/null \
-        | sed -n 's/^system-\([0-9][0-9]*\)-link$/\1/p' | sort -n
-    )
-    if [ "$VAULT_NEEDS_SYNC" -eq 1 ] && [ "$DRY_RUN" -eq 1 ]; then
-      # Le profil n'a pas été muté en dry-run : la prochaine génération sera
-      # N+1 (courante) et N (précédente) sera conservée.
-      VAULT_PREVIOUS="$VAULT_CURRENT"
-      VAULT_CURRENT=$((VAULT_CURRENT + 1))
-      for g in "${VAULT_GENS[@]}"; do
-        if [ "$g" -lt "$VAULT_CURRENT" ] && [ "$g" -ne "$VAULT_PREVIOUS" ]; then VAULT_DELETE+=("$g"); fi
-      done
-    else
-      plan_generation_prune "$VAULT_CURRENT" "${VAULT_GENS[@]}"
-      VAULT_PREVIOUS="$PREVIOUS_KEPT"
-      VAULT_DELETE=("${GENERATIONS_TO_DELETE[@]}")
-    fi
-    log "générations NixOS $VAULT_INSTANCE : courante=$VAULT_CURRENT, précédente conservée=${VAULT_PREVIOUS:-aucune}, à supprimer=${VAULT_DELETE[*]:-aucune}"
-    if [ -z "$VAULT_PREVIOUS" ]; then
-      log_warn "aucune génération précédente dans $VAULT_INSTANCE : rollback conteneur indisponible"
-    fi
-  fi
-else
-  log_warn "instance $VAULT_INSTANCE absente ou non démarrée (${VAULT_STATUS:-absente}) : profil et store du conteneur non nettoyés"
-fi
+# --- Nettoyage des conteneurs NixOS -----------------------------------------
+for instance in "$VAULT_INSTANCE" "$ASSISTANT_INSTANCE"; do
+  cleanup_container "$instance"
+done
 
 # --- Application -------------------------------------------------------------
 if [ "${#HOST_DELETE[@]}" -gt 0 ]; then
@@ -220,15 +269,6 @@ if [ "${#HOST_DELETE[@]}" -gt 0 ]; then
   else
     log "mise à jour du menu GRUB…"
     sudo /run/current-system/bin/switch-to-configuration boot
-  fi
-fi
-
-if [ "$VAULT_AVAILABLE" -eq 1 ] && [ "${#VAULT_DELETE[@]}" -gt 0 ]; then
-  if [ "$DRY_RUN" -eq 1 ]; then
-    log "[dry-run] supprimerait les générations NixOS $VAULT_INSTANCE : ${VAULT_DELETE[*]}"
-  else
-    incus exec "$VAULT_INSTANCE" -- nix-env --profile "$PROFILES_DIR/system" --delete-generations "${VAULT_DELETE[@]}"
-    log "générations NixOS $VAULT_INSTANCE supprimées : ${VAULT_DELETE[*]}"
   fi
 fi
 
@@ -258,14 +298,10 @@ if [ "${#TMP_PATHS[@]}" -gt 0 ]; then remove_paths "fichiers temporaires /tmp/ni
 
 # --- Collecte des orphelins du store Nix -------------------------------------
 if [ "$DRY_RUN" -eq 1 ]; then
-  log "[dry-run] lancerait nix store gc sur l'hôte (et sur $VAULT_INSTANCE si disponible)"
+  log "[dry-run] lancerait nix store gc sur l'hôte"
 else
   log "nettoyage du store Nix de l'hôte (nix store gc)…"
   sudo nix store gc 2>&1 | tail -n 3
-  if [ "$VAULT_AVAILABLE" -eq 1 ]; then
-    log "nettoyage du store Nix de $VAULT_INSTANCE (nix store gc)…"
-    incus exec "$VAULT_INSTANCE" -- nix store gc 2>&1 | tail -n 3
-  fi
 fi
 
-log "nettoyage terminé — conservation NixOS : hôte=$HOST_CURRENT${HOST_PREVIOUS:+,$HOST_PREVIOUS} ; $VAULT_INSTANCE=${VAULT_CURRENT:-?}${VAULT_PREVIOUS:+,$VAULT_PREVIOUS}"
+log "nettoyage terminé — conservation NixOS : $CLEANED_GENERATIONS"

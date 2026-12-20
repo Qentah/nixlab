@@ -69,9 +69,9 @@ in
             root = {
               path = "/";
               pool = cfg.image.pool;
-              # Le pool Btrfs est limité à 8 Gio ; conserver de la marge pour
+              # Le pool Btrfs est limité à 64 Gio ; conserver de la marge pour
               # le volume persistant et les snapshots.
-              size = "6GiB";
+              size = "48GiB";
               type = "disk";
             };
           };

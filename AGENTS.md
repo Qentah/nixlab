@@ -20,11 +20,11 @@
 | TLS | sites publics `vault.`/`incus.` en ACME DNS-01 Infomaniak ; accès par IP via CA interne Caddy (`tls internal`) ; backend Incus épinglé sur `/var/lib/incus/server.crt` |
 | Réseau Incus | bridge `incusbr0`, `10.20.10.0/24`, passerelle `10.20.10.1`, `vault-01` = `10.20.10.20` |
 | Réseau hôte | tout automatique via DHCP (adresse, passerelle, DNS) ; seule l'IP de l'hôte est définie dans la conf (`NIXLAB_SSH_HOST`, réservation DHCP) |
-| Rollback / état | pas de rollback automatique ; `cleanup.sh` garde toujours la génération courante + la précédente (hôte : entrée GRUB → `nixos-rebuild switch --rollback` ; `vault-01` : profil) ; remise à zéro directe sur l'hôte puis reconstruction depuis le dépôt |
+| Rollback / état | pas de rollback automatique ; `cleanup.sh` garde toujours la génération courante + la précédente (hôte : entrée GRUB → `nixos-rebuild switch --rollback` ; `vault-01` et `assistant-01` : profil) ; remise à zéro directe sur l'hôte puis reconstruction depuis le dépôt |
 | Rebuild | optimisé et scopé (`deploy.sh`, cache Nix, SHA-256 image), écritures atomiques ; `container-base.nix` → `image`/`all` + `configs` (§8) |
 | Fins de ligne | LF partout, anciens et nouveaux fichiers (attention aux `\r` Windows : normalisation type `bootstrap-host.sh`/`setup.ps1`) |
 | Image de base | alias Incus `nixlab-nixos` (tarball NixOS, `system.build.tarball`) |
-| Stockage | pool Incus Btrfs `nixlab-btrfs` (8 GiB), volume `nixlab-vaultwarden` → `/var/lib/vaultwarden` |
+| Stockage | pool Incus Btrfs `nixlab-btrfs` (64 GiB), disque racine des conteneurs 48 GiB, volume `nixlab-vaultwarden` → `/var/lib/vaultwarden` |
 | Sauvegardes | snapshot froid horaire local (168 max, 7 j) ; export full quotidien chiffré `age` vers les cibles actives de `/etc/nixlab/backup.conf` (kDrive Infomaniak : fichier stable `-latest`, versionning par le serveur, aucune purge du script ; autres cibles : archives datées et rétention `day`, facultatif avec 1 par défaut) ; CLI `nixlab-vault-backup` (`check-remote` : présence de la dernière archive + `.sha256`) ; `verify` bloquant (état, services, TLS public, 301 + destination, négatif 8222, timers/fraîcheur, absence prolongée après grâce) ; détail §4, §8 |
 | Santé / exploitation | `nixlab-health` (paquet hôte + CLI) : contrôle léger toutes les 15 min (`nixlab-health.timer`, sondes partagées avec `verify` : services, relais d'événements, tâches planifiées, exposition Incus loopback + refus 403 bridge, `/alive`, TLS/expiration, capacité, sauvegardes) ; contrôle approfondi hebdomadaire (`nixlab-health-deep.timer`, `--deep` : drill SQLite + présence des archives distantes) ; `nixlab-schedule-watchdog.service` + `.timer` (toutes les 5 min) vérifie l'activité des 4 minuteries et échoue via `OnFailure=` → journal d'événements ; les succès publient `health.ok`/`deep.ok`/`watchdog.ok` ; le contrôle léger vérifie en retour la minuterie de surveillance (couverture mutuelle) ; état non secret `/var/lib/nixlab/health-state.env` ; sérialisation par verrou `flock` exclusif `/var/lib/nixlab/health.lock` (légers, approfondis, manuels et `verify`) ; détail §4, §8 |
 | Journal d'événements | Pivot hôte : `nixlab-event` publie des faits JSON immuables dans `/var/lib/nixlab-events/inbox/` (schema 1 ; `unit.failed` via `OnFailure=nixlab-event-trap@%n.service`, succès silencieux `health.ok`/`deep.ok`/`watchdog.ok`, publication explicite `nixlab-event publish`) ; `nixlab-event-relay` est un **archiveur** sans réseau ni secret (`inbox/` → `archive/AAAA/MM/`, rétention `nixlab.events.archiveDays`, invalides → `dead-letter/`) ; dossier 2775/faits 0644 monté **en lecture seule** dans `assistant-01` ; détail §4 |
@@ -32,7 +32,7 @@
 | Tailscale | optionnel, non interactif : client simple sans subnet router ni exit node, nom Tailscale/MagicDNS `nixlab`, Tailscale SSH activé (`--ssh`, ACL du tailnet requise), clé `/etc/nixlab/tailscale.authkey` (0600, hors dépôt) ; `secrets/tailscale.authkey` au setup ou `deploy.sh tailscale` plus tard ; sans clé, démon non connecté sans impact ; IPv4 souhaitée `100.64.2.254` non imposable par l'hôte (console Tailscale / IP pool beta), avertissement si différente |
 | Admin | `admin`, seul compte SSH (clés uniquement ; root SSH désactivé) ; hôte : mot de passe pour `sudo` et console Proxmox/ttyS0 ; conteneurs : sudo NOPASSWD limité à `admin` (`%wheel` avec mot de passe) |
 | Déploiement | `./scripts/deploy.sh <étape>` — étapes : `host image instances secrets configs tailscale verify all` ; `instances` crée `vault-01` + `assistant-01` (montage events ro) ; `secrets` pousse Vaultwarden + `assistant.env` ; `configs` = nouvelle génération `vault-01` et `assistant-01` ; `host` inclut Tailscale s'il est configuré |
-| Nettoyage | `./scripts/cleanup.sh [--dry-run|-n]` (hôte) : temporaires, images Incus sans alias/non utilisées, générations NixOS au-delà de courant + précédent ; `--help`/`-h` (§8) |
+| Nettoyage | `./scripts/cleanup.sh [--dry-run|-n]` (hôte) : temporaires, images Incus sans alias/non utilisées, générations NixOS au-delà de courant + précédent (hôte, `vault-01`, `assistant-01`), GC par conteneur et cache npm régénérable de `assistant-01` ; `--help`/`-h` (§8) |
 | Poste de dev | Windows + PowerShell 7 ; **Nix indisponible localement** ; validation Nix sur l'hôte |
 | Langue | commentaires et documentation en **français** |
 
@@ -112,7 +112,7 @@ Poste opérateur (Windows)
               │    └─ https://incus.nixlab.qenta.fr:8443 → 127.0.0.1:8443 (loopback)
               │         └─ @admin remote_ip private_ranges 100.64.0.0/10 ; @bridge (10.20.10.0/24) → 403 avant @admin ; sinon 403
               ├─ incusd : cycle de vie des instances (pas d'agent invité en LXC)
-              ├─ pool Incus « nixlab-btrfs » (Btrfs, 8 GiB)
+              ├─ pool Incus « nixlab-btrfs » (Btrfs, 64 GiB)
               └─ bridge incusbr0 (NAT, 10.20.10.0/24)
                    └─ vault-01 (NixOS / LXC)
                         ├─ Vaultwarden : TCP 8222 (jamais exposé directement)
@@ -600,7 +600,7 @@ modules/common.nix (nixlab.*)
 | `instances.assistant` | `assistant-01` (assistant IA Incus) |
 | `image.alias` | `nixlab-nixos` |
 | `image.volume` | `nixlab-vaultwarden` |
-| `image.pool` / `poolSize` | `nixlab-btrfs` / `8GiB` |
+| `image.pool` / `poolSize` | `nixlab-btrfs` / `64GiB` |
 | `vaultwardenPort` | `8222` (interne, jamais publié) |
 | `incusUiPort` | `8443` (écoute `127.0.0.1:8443` du démon, backend Caddy) |
 | `vaultPublicPort` / `incusPublicPort` | `443` / `8443` (Caddy sur `hostLanIp` ; site Incus restreint `@admin` hors bridge, `403` sinon) |
@@ -657,7 +657,7 @@ scripts/lib.sh                     Helpers : log/log_warn/die/require_cmd/instan
 scripts/bootstrap-host.sh          Préparation hôte : Nix flakes, clés SSH conteneurs, hardware-configuration.nix généré s'il manque
 scripts/build-image.sh             Build tarball → extraction rootfs → import Incus (sudo)
 scripts/deploy.sh                  Orchestration : host image instances secrets configs tailscale verify all ; configs = générations vault-01 + assistant-01
-scripts/cleanup.sh                 Nettoyage : temporaires, générations NixOS (garde courant + précédent), images Incus sans alias/non utilisées
+scripts/cleanup.sh                 Nettoyage : temporaires, générations NixOS (garde courant + précédent) hôte/vault-01/assistant-01, GC et cache npm de l'assistant, images Incus sans alias/non utilisées
 scripts/backup.sh                  CLI nixlab-vault-backup : snapshot froid, export-daily vers cibles déclarées, check-remote, drill, restore, restore-archive, list
 scripts/health.sh                  Sondes partagées verify/nixlab-health (services, Incus, endpoints/TLS, capacité, sauvegardes, --deep)
 scripts/notify.sh                  Service de sortie : événement JSON stdin → message HTML Telegram (OK/ERR sur stdout, jeton hors argv)
@@ -671,6 +671,7 @@ scripts/provision-ssh.sh           Provisionnement des paramètres SSH et de la 
 tests/events-journal.sh            Régression locale : publication, trap, archiveur (archive/dead-letter), rendu notify et jeton hors argv
 tests/assistant.sh                 Régression locale : amorçage, filtrage chat, session DSH, alertes avertissements/erreurs seuls, cooldown, échec DSH, modèle et absence de secret
 tests/backup-kdrive.sh             Régression : nom stable kDrive, versionning serveur sans purge, rétention des autres cibles
+tests/cleanup.sh                   Régression : plans et exécution cleanup host/vault-01/assistant-01 avec doublures incus/sudo/nix (à lancer sur l'hôte)
 secrets/caddy.env.example          Exemple sans secret du token DNS Caddy
 secrets/backup.conf.example        Gabarit INI unique : blocs [nom] (rclone + path + day facultatif, 1 par défaut ; pass en clair ; LAN actif, exemple kDrive WebDAV commenté avec mot de passe d'application)
 secrets/tailscale.authkey.example  Gabarit de clé d'authentification Tailscale (le fichier réel secrets/tailscale.authkey est ignoré Git)
@@ -774,17 +775,24 @@ montage `readonly=true`. Première installation DSH : ~3 min et ~1 GiB disque ;
 modification, `--help`/`-h` = aide, aucun argument = nettoyage réel. Il ne touche
 jamais aux secrets/configs (`/etc/nixlab`, `~/.config/nixlab`), au volume
 `nixlab-vaultwarden`, aux snapshots/backups locaux ou distants, aux instances
-Incus, à `/etc/nixos/hardware-configuration.nix` ni au `/nix/store` hors GC.
+Incus (configuration), à `/etc/nixos/hardware-configuration.nix`, à l'état ou au
+workspace de l'assistant, à son installation DSH, ni au `/nix/store` hors GC.
 
-- **Générations NixOS** : hôte (`/nix/var/nix/profiles/system`) et `vault-01`
-  (même profil dans le conteneur) → garde la courante + la précédente (plus grand
-  numéro < courante), ne supprime jamais une génération > courante (cas rollback) ;
-  en état normal, il ne reste donc que courante + précédente. Purge des autres par
-  `nix-env --delete-generations`, puis `switch-to-configuration boot` (menu GRUB
-  hôte, si des générations hôte sont supprimées) et `nix store gc` (hôte et
-  `vault-01`). Si le profil de `vault-01` diffère de `/run/current-system`, la
-  courante y est d'abord enregistrée (`nix-env --profile … --set`) ; instance
-  absente/arrêtée → profil et store du conteneur non nettoyés (avertissement).
+- **Générations NixOS** : hôte (`/nix/var/nix/profiles/system`), `vault-01` et
+  `assistant-01` (même profil dans chaque conteneur) → garde la courante + la
+  précédente (plus grand numéro < courante), ne supprime jamais une génération >
+  courante (cas rollback) ; en état normal, il ne reste donc que courante +
+  précédente. Purge des autres par `nix-env --delete-generations`, puis
+  `switch-to-configuration boot` (menu GRUB hôte, si des générations hôte sont
+  supprimées) et `nix store gc` (hôte et chaque conteneur disponible). Si le
+  profil d'un conteneur diffère de `/run/current-system`, la courante y est
+  d'abord enregistrée (`nix-env --profile … --set`) ; instance absente/arrêtée
+  ou `/run/current-system` illisible → profil et store du conteneur non nettoyés
+  (avertissement).
+- **Cache npm de l'assistant** : purge `.../_cacache` et `.../_logs` sous
+  `/var/lib/nixlab-assistant/.npm` dans `assistant-01` ; caches régénérables,
+  supprimés seulement s'ils existent. `dsh/`, `dsh-home/`, `state/` et
+  `workspace/` (dont son profil Nix Chromium/Pinchtab) sont conservés.
 - **Temporaires** : `$REPO_DIR/.cache` (rootfs/archive extraits), liens
   `result`/`result-*` du dépôt, `$HOME/.cache/nix`, `/tmp/nixlab-*`, images Incus
   sans alias ET non référencées par une instance (`volatile.base_image`) ; images
@@ -1269,10 +1277,11 @@ systemctl list-timers 'nixlab-vault-*'        # planification horaire / quotidie
   déjà couvert par `secrets/*.conf` dans `.gitignore`).
 
 Pas de rollback automatique : `cleanup.sh` préserve toujours la génération
-courante et la précédente. Rollback manuel : hôte `sudo nixos-rebuild switch
---rollback` (entrée GRUB conservée) ; `vault-01` via son profil. En cas d'état
-incohérent, détruire directement l'élément concerné sur l'hôte, puis relancer
-l'étape `deploy.sh` correspondante pour reconstruire l'état sain depuis le dépôt.
+courante et la précédente pour l'hôte, `vault-01` et `assistant-01`. Rollback
+manuel : hôte `sudo nixos-rebuild switch --rollback` (entrée GRUB conservée) ;
+`vault-01` et `assistant-01` via leur profil NixOS. En cas d'état incohérent,
+détruire directement l'élément concerné sur l'hôte, puis relancer l'étape
+`deploy.sh` correspondante pour reconstruire l'état sain depuis le dépôt.
 
 ---
 
@@ -1351,10 +1360,10 @@ l'étape `deploy.sh` correspondante pour reconstruire l'état sain depuis le dé
   réservation DHCP). Ne jamais coder en dur interface, adresse, passerelle ou DNS
   côté hôte ; le réseau interne Incus reste dans `nixlab.network.*`.
 - **Pas de rollback automatique ; générations préservées** : aucune logique
-  d'annulation dans le code ; `deploy.sh configs` enregistre une génération
-  `vault-01` et `cleanup.sh` garde toujours courant + précédent (hôte : entrée
-  GRUB ; `vault-01` : profil) ; il ne supprime que temporaires, images Incus sans
-  alias/non utilisées et générations plus anciennes (jamais > courante, ni
+  d'annulation dans le code ; `deploy.sh configs` enregistre une génération pour
+  `vault-01` et `assistant-01` ; `cleanup.sh` garde toujours courant + précédent
+  (hôte : entrée GRUB ; `vault-01`/`assistant-01` : profil) ; il ne supprime que
+  temporaires, images Incus sans alias/non utilisées et générations plus anciennes (jamais > courante, ni
   secrets/configs, volume, sauvegardes, instances, `hardware-configuration.nix`).
   Toute opération destructive se fait sur l'hôte, puis l'état sain est reconstruit
   depuis le dépôt (`deploy.sh`).
@@ -1812,7 +1821,7 @@ contraire.
 | **Évaluation impure** | Évaluation Nix lisant l'environnement hôte (`NIXLAB_SSH_HOST`, `NIXLAB_CONTAINER_SSH_PUBLIC_KEY_FILE`) et important `/etc/nixos/hardware-configuration.nix` par chemin absolu ; d'où `--impure` pour `nix flake check`, `nix build` et `facts.nix`. |
 | **Rebuild scopé (atomique)** | Reconstruction limitée au périmètre modifié (étape `deploy.sh` et configuration concernées), en réutilisant l'état/les artefacts inchangés ; bascule atomique des fichiers critiques par temporaire + `mv`. |
 | **Sans rollback automatique** | Aucune annulation automatique dans le code ; `cleanup.sh` garde toujours courant + précédent ; remise à zéro sur l'hôte puis reconstruction depuis le dépôt. |
-| **Génération de secours** | Génération NixOS précédente (plus grand numéro < courante) conservée par `cleanup.sh` : hôte (profil `/nix/var/nix/profiles/system`, entrée GRUB) et `vault-01` ; rollback manuel (`nixos-rebuild switch --rollback` hôte). |
+| **Génération de secours** | Génération NixOS précédente (plus grand numéro < courante) conservée par `cleanup.sh` : hôte (profil `/nix/var/nix/profiles/system`, entrée GRUB), `vault-01` et `assistant-01` ; rollback manuel (`nixos-rebuild switch --rollback` hôte). |
 | **Snapshot froid** | Snapshot Btrfs COW du volume Vaultwarden pris service `vaultwarden` arrêté (puis `sync`), avec redémarrage systématique du service par trap ; fenêtre d'indisponibilité de quelques secondes. |
 | **Cible distante** | Bloc INI `[nom]` non commenté de `/etc/nixlab/backup.conf` (réglages rclone + `path` + `day` facultatif, 1 par défaut) ; ajout, suppression et modification hors dépôt sans changer le code. Un backend rclone `type = kdrive` ou une URL WebDAV `*.connect.kdrive.infomaniak.com` active le mode kDrive : fichier stable `-latest`, versionning serveur, aucune purge, `day` ignoré. |
 | **Archive full** | Export complet autonome (tar → zstd → chiffrement age) du dernier snapshot froid, envoyé quotidiennement à chaque cible active déclarée dans `/etc/nixlab/backup.conf` ; aucune dépendance incrémentale. Nom daté pour les cibles classiques, nom stable `-latest` pour kDrive. |

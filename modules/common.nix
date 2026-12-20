@@ -85,7 +85,7 @@ in
       };
       poolSize = lib.mkOption {
         type = lib.types.str;
-        default = "8GiB";
+        default = "64GiB";
         description = "Taille du pool Btrfs Incus adossé à un fichier sur le système de fichiers hôte.";
       };
     };
