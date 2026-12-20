@@ -804,9 +804,10 @@ unité de sortie `nixlab-notify@.service`, test manuel
 - Test : `bash tests/events-journal.sh` sur l'hôte (doublures `socat`/`curl`,
   aucun envoi réel) ; sur l'hôte déployé, `sudo nixlab-event publish test.ok
   nixlab-event.service` puis vérifier l'archive et
-  `sudo systemd-run --wait -p OnFailure=nixlab-event-trap@%n.service
-  -p ExecStart=/bin/false nixlab-test.service` (le trap publie `unit.failed`,
-  le relais notifie après cooldown ; vérifier `ls /var/lib/nixlab-events/archive`).
+  `sudo systemd-run --wait --unit=nixlab-test --property=OnFailure=nixlab-event-trap@%n.service
+  --property=Type=oneshot /bin/false` (le trap publie `unit.failed`, le relais
+  notifie après cooldown ; vérifier `ls /var/lib/nixlab-events/archive` puis
+  `sudo systemctl reset-failed nixlab-test.service`).
 
 ---
 
@@ -1630,8 +1631,9 @@ systemctl cat nixlab-notify@.service | grep -E 'LoadCredential|DynamicUser|Stand
 systemctl cat nixlab-health.service nixlab-health-deep.service nixlab-vault-snapshot.service nixlab-vault-export.service nixlab-schedule-watchdog.service | grep 'OnFailure='
 systemctl cat nixlab-health.timer nixlab-health-deep.timer nixlab-vault-snapshot.timer nixlab-vault-export.timer nixlab-schedule-watchdog.timer | grep 'OnFailure='
 # attendu : OnFailure=nixlab-event-trap@%n.service sur les services, minuteries et le watchdog
-sudo systemd-run --wait -p OnFailure=nixlab-event-trap@nixlab-test.service -p ExecStart=/bin/false nixlab-test.service
-# attendu : fait unit.failed dans inbox/ puis archive/ après passage du relais
+sudo systemd-run --wait --unit=nixlab-test --property=OnFailure=nixlab-event-trap@%n.service --property=Type=oneshot /bin/false
+# attendu : fait unit.failed dans inbox/ puis archive/ après passage du relais ;
+#           puis sudo systemctl reset-failed nixlab-test.service
 ls -la /var/lib/nixlab-events/inbox /var/lib/nixlab-events/archive
 journalctl -u nixlab-event-relay -u 'nixlab-notify@*'        # relais + envoi
 sudo nixlab-event publish test.ok nixlab-event.service       # fait silencieux archivé
