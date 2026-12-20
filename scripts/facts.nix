@@ -1,28 +1,34 @@
-# Émet les constantes du lab au format shell « : "${VAR:="valeur"}" » (une
-# par ligne), dérivées de nixlab.* (modules/common.nix) via la configuration
-# hôte homelab-01. Sourcing par scripts/lab.env : le flake est la seule
-# source de vérité ; ne jamais recopier ces valeurs dans les scripts.
+# Émet les constantes du lab au format shell « NOM="valeur" » (une par
+# ligne), dérivées de l'output `nixlab` du flake (namespace nixlab.* de
+# modules/common.nix) : évaluer les constantes n'évalue plus la configuration
+# hôte ni /etc/nixos/hardware-configuration.nix. Sourcing par scripts/lab.env :
+# le flake est la seule source de vérité ; ne jamais recopier ces valeurs.
+#
+# Affectations simples (et non « : "${VAR:=valeur}" ») : une variable déjà
+# présente dans l'environnement est écrasée par la valeur du flake, pour ne
+# pas créer de split-brain avec les wrappers/unités Nix qui lisent cfg.* au
+# build. Les surcharges locales restent limitées aux variables NIXLAB_*_FILE
+# et aux paramètres SSH lus dans .ssh/connections.conf.
 #
 # Usage : nix eval --raw --impure --file scripts/facts.nix
 let
   flake = builtins.getFlake (toString ../.);
-  n = flake.nixosConfigurations.homelab-01.config.nixlab;
+  n = flake.nixlab;
   baseDomain = n.baseDomain;
 
   # toJSON : chaînes entre guillemets JSON (sûres au shell), entiers nus.
   v = builtins.toJSON;
 
-  # Une ligne « : "${NOM:="valeur"}" » : la valeur du flake sert de défaut,
-  # surchargeable par l'environnement avant le source de lab.env
-  # (contrepartie du « : "${VAR:=défaut}" » de l'ancien lab.env).
-  line = name: value: ": \"\${${name}:=${v value}}\"\n";
+  # Une ligne « NOM="valeur" » : affectation simple, non surchargeable par
+  # l'environnement.
+  line = name: value: "${name}=${v value}\n";
 in
 builtins.concatStringsSep "" [
   (line "BRIDGE" n.network.bridge)
   (line "SUBNET" n.network.subnet)
   (line "GATEWAY" n.network.gateway)
   (line "VAULT_IP" n.network.vaultIp)
-  (line "HOST_LAN_IP" (builtins.getEnv "NIXLAB_SSH_HOST"))
+  (line "HOST_LAN_IP" n.network.hostLanIp)
   (line "VAULT_INSTANCE" n.instances.vault)
   (line "ASSISTANT_INSTANCE" n.instances.assistant)
   (line "VAULTWARDEN_PORT" n.vaultwardenPort)

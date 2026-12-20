@@ -85,8 +85,28 @@
           (pkgs.runCommandNoCC "nixlab-check-${name}" { }
             "echo ${cfg.config.system.build.toplevel.drvPath} > $out"))
         nixosConfigurations;
+
+      # Constantes seules (namespace nixlab.* de modules/common.nix), sans la
+      # configuration hôte : scripts/facts.nix les lit sans dépendre de
+      # /etc/nixos/hardware-configuration.nix. Évaluation impure requise
+      # (hostLanIp lit NIXLAB_SSH_HOST depuis l'environnement).
+      # common.nix pousse aussi ses assertions dans `config.assertions`, option
+      # fournie par NixOS mais absente d'un evalModules nu : on la déclare ici
+      # uniquement pour cette évaluation légère (les valeurs nixlab.* seules
+      # sont lues, les assertions restent vérifiées par les configurations).
+      nixlab = (lib.evalModules {
+        modules = [
+          ./modules/common.nix
+          {
+            options.assertions = lib.mkOption {
+              type = lib.types.listOf lib.types.unspecified;
+              default = [ ];
+            };
+          }
+        ];
+      }).config.nixlab;
     in
     {
-      inherit nixosConfigurations checks;
+      inherit nixlab nixosConfigurations checks;
     };
 }
