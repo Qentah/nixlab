@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Relais d'événements NixLab : détecte les faits publiés dans le dossier
-# d'événements, applique la politique de notification, puis sollicite le
-# service d'envoi Telegram par son socket UNIX (systemd socket activation).
+# Relais d'événements NixLab : archiveur du journal d'événements.
 #
-# - lecture seule du dossier events (inbox/ → archive/ ou dead-letter/) ;
+# - lecture/écriture du seul dossier events (inbox/ → archive/ ou dead-letter/) ;
 # - aucun accès réseau, aucun secret, aucun accès au journal systemd ;
-# - cooldown persistant par unité source pour les événements unit.failed ;
-# - les autres faits (health.ok, watchdog.ok, publication manuelle) sont
-#   archivés sans notification, pour le futur consommateur d'analyse.
+# - tous les faits valides sont archivés (y compris unit.failed) : la
+#   notification Telegram est désormais du ressort de l'assistant IA
+#   (scripts/assistant.sh, instance assistant-01), qui lit l'archive montée en
+#   lecture seule et applique la politique (avertissements/erreurs, cooldown) ;
+# - les JSON invalides partent en dead-letter/.
 #
 # Deux modes d'exécution :
 #   - dépôt : `bash scripts/event-relay.sh` (source lab.env + lib.sh) ;
@@ -30,61 +30,31 @@ _NIXLAB_EVENTS_DIR="${NIXLAB_EVENTS_DIR:-${EVENTS_DIR:-}}"
 _RELAY_INBOX="${_NIXLAB_EVENTS_DIR}/inbox"
 _RELAY_ARCHIVE="${_NIXLAB_EVENTS_DIR}/archive"
 _RELAY_DEAD="${_NIXLAB_EVENTS_DIR}/dead-letter"
-_RELAY_STATE_FILE="${NIXLAB_EVENT_RELAY_STATE_FILE:-/var/lib/nixlab-event-relay/relay-state.env}"
-_RELAY_SOCKET="${NIXLAB_NOTIFY_SOCKET:-/run/nixlab-notify.sock}"
 _RELAY_POLL_SECONDS="${NIXLAB_EVENT_RELAY_POLL_SECONDS:-2}"
-_RELAY_RETRY_SECONDS="${NIXLAB_EVENT_RELAY_RETRY_SECONDS:-15}"
 _RELAY_PRUNE_SECONDS="${NIXLAB_EVENT_RELAY_PRUNE_SECONDS:-3600}"
+_RELAY_LAST_PRUNE=0
 
 usage() {
   cat <<'USAGE'
 Usage : nixlab-event-relay
 
-Service longue durée : surveille <EVENTS_DIR>/inbox/ et transmet les
-événements à notifier à nixlab-notify via son socket UNIX. Sans argument.
+Service longue durée : archive les événements publiés dans <EVENTS_DIR>/inbox/
+vers <EVENTS_DIR>/archive/AAAA/MM/ (les événements invalides partent en
+dead-letter/). Les notifications Telegram sont assurées par l'assistant
+(instance assistant-01), qui lit l'archive en lecture seule. Sans argument.
 USAGE
 }
 
 _relay_require_tools() {
   local tool
-  for tool in awk basename chmod date find jq mkdir mktemp mv sleep socat timeout tr; do
+  for tool in awk basename chmod date find jq mkdir mv sleep; do
     require_cmd "$tool"
   done
   case "$_RELAY_POLL_SECONDS" in ''|*[!0-9]*) die "intervalle de polling invalide" ;; esac
-  case "$_RELAY_RETRY_SECONDS" in ''|*[!0-9]*) die "délai de nouvel essai invalide" ;; esac
-  case "${NOTIFY_COOLDOWN_SECONDS:-}" in
-    ''|*[!0-9]*) die "NOTIFY_COOLDOWN_SECONDS invalide : « ${NOTIFY_COOLDOWN_SECONDS:-} »" ;;
-  esac
+  case "$_RELAY_PRUNE_SECONDS" in ''|*[!0-9]*) die "intervalle de purge invalide" ;; esac
   case "${EVENT_ARCHIVE_DAYS:-}" in
     ''|0|*[!0-9]*) die "EVENT_ARCHIVE_DAYS invalide : « ${EVENT_ARCHIVE_DAYS:-} »" ;;
   esac
-}
-
-_relay_state_key() { # <source> → LAST_SENT_<SOURCE_NORMALISÉE>
-  printf 'LAST_SENT_%s' "$(printf '%s' "$1" | tr -c 'A-Za-z0-9' '_' | tr '[:lower:]' '[:upper:]')"
-}
-
-_relay_state_get() { # <clé>
-  local key="$1" value="0"
-  if [ -r "$_RELAY_STATE_FILE" ]; then
-    value="$(awk -F= -v k="$key" '$1 == k { print $2; exit }' "$_RELAY_STATE_FILE" 2>/dev/null || true)"
-  fi
-  case "$value" in ''|*[!0-9]*) value=0 ;; esac
-  printf '%s' "$value"
-}
-
-_relay_state_set() { # <clé> <epoch>
-  local key="$1" now="$2" file="$_RELAY_STATE_FILE" tmp
-  mkdir -p -- "$(dirname -- "$file")" || die "impossible de créer le dossier d'état du relais"
-  tmp="$(mktemp "${file}.tmp.XXXXXX")" || die "impossible de créer le fichier temporaire d'état du relais"
-  chmod 0600 -- "$tmp" || { rm -f "$tmp"; die "impossible de régler les permissions de l'état du relais"; }
-  {
-    if [ -f "$file" ]; then
-      awk -F= -v k="$key" '$1 != k' "$file" || { rm -f "$tmp"; die "impossible de lire l'état du relais"; }
-    fi
-    printf '%s=%s\n' "$key" "$now"
-  } > "$tmp" || { rm -f "$tmp"; die "impossible d'écrire l'état du relais"; }
-  mv -f -- "$tmp" "$file" || { rm -f "$tmp"; die "impossible d'actualiser l'état du relais"; }
 }
 
 _relay_mkdir_archive() { # <AAAA> <MM>
@@ -109,29 +79,10 @@ _relay_dead_letter() { # <fichier> <raison>
   log_warn "événement invalide $name mis en dead-letter : $reason"
 }
 
-# Sollicite le service d'envoi via le socket UNIX. Succès uniquement si le
-# service répond « OK » en dernière ligne de stdout (ses journaux partent sur
-# stderr, vers le journal systemd).
-_relay_notify() { # <fichier événement>
-  local file="$1" out rc=0 last
-  out="$(timeout 90 socat - "UNIX-CONNECT:${_RELAY_SOCKET}" < "$file" 2>/dev/null)" || rc=$?
-  if [ "$rc" -ne 0 ]; then
-    log_warn "service de notification injoignable (socat code $rc, socket $_RELAY_SOCKET) : événement conservé pour nouvel essai"
-    return 1
-  fi
-  last="$(printf '%s\n' "$out" | awk 'NF { l=$0 } END { print l }')"
-  if [ "$last" != "OK" ]; then
-    log_warn "envoi refusé ou en échec (réponse « ${last:-vide} ») : événement conservé pour nouvel essai"
-    return 1
-  fi
-  return 0
-}
-
-# Traite un fichier d'événement. Retourne 1 seulement si l'envoi a échoué
-# (le fichier reste alors dans inbox/ pour un nouvel essai) ; les événements
-# invalides partent en dead-letter et ne bloquent pas la file.
+# Traite un fichier d'événement : archive si le JSON et les champs de base sont
+# valides, sinon dead-letter. Ne bloque jamais la file.
 _relay_handle_event() { # <fichier>
-  local file="$1" kind source id ts key now last elapsed year month
+  local file="$1" kind source ts year month
   if ! jq -e 'type == "object" and .schema == 1
       and (.kind | type == "string" and length > 0)
       and (.source | type == "string" and length > 0)' "$file" >/dev/null 2>&1; then
@@ -140,41 +91,14 @@ _relay_handle_event() { # <fichier>
   fi
   kind="$(jq -r '.kind' "$file")"
   source="$(jq -r '.source' "$file")"
-  id="$(jq -r '.id // empty' "$file")"
   ts="$(jq -r '.ts // empty' "$file")"
   if ! [[ "$ts" =~ ^[0-9]+$ ]]; then
     ts="$(date +%s)"
   fi
   year="$(date -d "@$ts" +%Y)"
   month="$(date -d "@$ts" +%m)"
-
-  case "$kind" in
-    unit.failed)
-      now="$(date +%s)"
-      key="$(_relay_state_key "$source")"
-      last="$(_relay_state_get "$key")"
-      if [ "$last" -gt 0 ]; then
-        elapsed=$((now - last))
-        if [ "$elapsed" -ge 0 ] && [ "$elapsed" -lt "$NOTIFY_COOLDOWN_SECONDS" ]; then
-          log "alerte $source déjà notifiée il y a ${elapsed}s (cooldown ${NOTIFY_COOLDOWN_SECONDS}s) : ignorée"
-          _relay_archive_event "$file" "$year" "$month"
-          return 0
-        fi
-      fi
-      if ! _relay_notify "$file"; then
-        return 1
-      fi
-      _relay_state_set "$key" "$now"
-      log "alerte $source transmise au service de notification (id ${id:-inconnu}, cooldown ${NOTIFY_COOLDOWN_SECONDS}s)"
-      _relay_archive_event "$file" "$year" "$month"
-      ;;
-    *)
-      # Fait silencieux (santé OK, watchdog OK, publication manuelle) :
-      # conservé dans l'archive, sans réveiller le service d'envoi.
-      log "fait $kind ($source) archivé sans notification"
-      _relay_archive_event "$file" "$year" "$month"
-      ;;
-  esac
+  log "fait $kind ($source) archivé (notification éventuelle par l'assistant)"
+  _relay_archive_event "$file" "$year" "$month"
   return 0
 }
 
@@ -201,18 +125,13 @@ nixlab_event_relay_main() {
     || die "impossible de préparer le dossier d'événements $_NIXLAB_EVENTS_DIR"
   _RELAY_LAST_PRUNE=0
   _relay_prune_archive
-  log "relais démarré : $_RELAY_INBOX → notification via $_RELAY_SOCKET (archive ${EVENT_ARCHIVE_DAYS} j)"
+  log "relais démarré : $_RELAY_INBOX → archive (rétention ${EVENT_ARCHIVE_DAYS} j), notifications par l'assistant"
 
-  local file rc
+  local file
   while true; do
     for file in "$_RELAY_INBOX"/*.json; do
       [ -e "$file" ] || break
-      rc=0
-      _relay_handle_event "$file" || rc=$?
-      if [ "$rc" -ne 0 ]; then
-        sleep "$_RELAY_RETRY_SECONDS"
-        break
-      fi
+      _relay_handle_event "$file"
     done
     _relay_prune_archive
     sleep "$_RELAY_POLL_SECONDS"

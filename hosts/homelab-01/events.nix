@@ -1,17 +1,18 @@
-# Journal d'événements NixLab et relais vers le service de notification.
+# Journal d'événements NixLab et relais d'archivage.
 #
 # - dossier partagé /var/lib/nixlab-events (2770 root:nixlab-events) :
 #   inbox/ (faits publiés, un fichier JSON immuable par fait), archive/
 #   (faits traités, arborescence AAAA/MM, rétention nixlab.events.archiveDays),
-#   dead-letter/ (événements invalides). Le dossier est prévu pour être monté
-#   plus tard, en lecture seule, dans un conteneur d'analyse ;
+#   dead-letter/ (événements invalides). Le dossier est monté en lecture seule
+#   dans l'instance assistant-01 (assistant IA + notifications Telegram) ;
+#   les faits et dossiers sont lisibles par le conteneur (0644/2775) ;
 # - `nixlab-event` (scripts/event.sh) publie : `trap <unité>` pour OnFailure=
 #   (état systemd + causes du journal) et `publish <kind> <source>` pour les
 #   faits silencieux (health.ok, watchdog.ok, publications manuelles) ;
 # - `nixlab-event-relay` (scripts/event-relay.sh) est un service longue durée
-#   sans réseau ni secret : il détecte les fichiers de inbox/, applique la
-#   politique et le cooldown, puis sollicite `nixlab-notify` par le socket
-#   UNIX /run/nixlab-notify.sock (déclaré dans notify.nix) ;
+#   sans réseau ni secret : il archive les faits de inbox/ vers archive/ (ou
+#   dead-letter/) et ne notifie plus : l'assistant lit l'archive et applique
+#   la politique (avertissements/erreurs, cooldown) ;
 # - `nixlab-event-trap@.service` est un oneshot sandboxé (DynamicUser, groupe
 #   nixlab-events, lecture seule du journal) qui publie l'échec d'une unité.
 { config, lib, pkgs, ... }:
@@ -49,10 +50,7 @@ let
     findutils
     gawk
     gnugrep
-    gnused
     jq
-    socat
-    util-linux
   ];
 
   relayCli = pkgs.writeScriptBin "nixlab-event-relay" ''
@@ -62,9 +60,6 @@ let
     export NIXLAB_EVENT_RELAY_PACKAGED=1
     export NIXLAB_EVENTS_DIR=${lib.escapeShellArg eventsDir}
     export EVENT_ARCHIVE_DAYS=${toString cfg.events.archiveDays}
-    export NOTIFY_COOLDOWN_SECONDS=${toString cfg.notify.cooldownSeconds}
-    export NIXLAB_NOTIFY_SOCKET=/run/nixlab-notify.sock
-    export NIXLAB_EVENT_RELAY_STATE_FILE=/var/lib/nixlab-event-relay/relay-state.env
     LOG_PREFIX=event-relay
     source ${../../scripts/lib.sh}
     source ${../../scripts/event-relay.sh}
@@ -80,12 +75,13 @@ in
   ];
 
   # Dossier d'événements partagé : setgid pour que les fichiers publiés
-  # restent lisibles/archivables par le groupe nixlab-events.
+  # restent archivable par le groupe nixlab-events ; monde rx + fichiers 0644
+  # pour la lecture depuis le conteneur assistant (UID décalé, montage ro).
   systemd.tmpfiles.rules = [
-    "d ${eventsDir} 2770 root ${eventsGroup} -"
-    "d ${eventsDir}/inbox 2770 root ${eventsGroup} -"
-    "d ${eventsDir}/archive 2770 root ${eventsGroup} -"
-    "d ${eventsDir}/dead-letter 2770 root ${eventsGroup} -"
+    "d ${eventsDir} 2775 root ${eventsGroup} -"
+    "d ${eventsDir}/inbox 2775 root ${eventsGroup} -"
+    "d ${eventsDir}/archive 2775 root ${eventsGroup} -"
+    "d ${eventsDir}/dead-letter 2775 root ${eventsGroup} -"
   ];
 
   # Publication d'un événement unit.failed (déclenchée par OnFailure= des
@@ -125,13 +121,11 @@ in
     };
   };
 
-  # Détecteur/relais : longue durée, sans réseau ni secret ; lit inbox/,
-  # archive, et passe les alertes à nixlab-notify via son socket UNIX.
+  # Archiveur : longue durée, sans réseau ni secret ; lit inbox/ et range
+  # chaque fait dans archive/AAAA/MM/ (ou dead-letter/ si invalide).
   systemd.services.nixlab-event-relay = {
-    description = "Relais des événements NixLab vers Telegram (inbox → notification)";
+    description = "Archiveur des événements NixLab (inbox → archive)";
     wantedBy = [ "multi-user.target" ];
-    after = [ "nixlab-notify.socket" ];
-    wants = [ "nixlab-notify.socket" ];
     serviceConfig = {
       Type = "simple";
       ExecStart = "${relayCli}/bin/nixlab-event-relay";
@@ -141,8 +135,6 @@ in
       Nice = 10;
       DynamicUser = true;
       SupplementaryGroups = [ eventsGroup ];
-      StateDirectory = "nixlab-event-relay";
-      StateDirectoryMode = "0700";
       ReadWritePaths = [ eventsDir ];
       UMask = "0007";
       NoNewPrivileges = true;
@@ -164,7 +156,6 @@ in
       MemoryDenyWriteExecute = true;
       SystemCallArchitectures = "native";
       SystemCallFilter = [ "@system-service" ];
-      RestrictAddressFamilies = [ "AF_UNIX" ];
     };
   };
 }

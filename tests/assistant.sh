@@ -1,0 +1,229 @@
+#!/usr/bin/env bash
+# Régression locale de l'assistant NixLab (scripts/assistant.sh).
+#
+# À exécuter sur l'hôte NixLab depuis la racine du dépôt (bash, jq, python3,
+# nix pour lab.env ; aucun appel réel à Telegram, OpenCode Go ni DSH) :
+#   bash tests/assistant.sh
+# DSH et curl sont remplacés par des doublures dans un répertoire temporaire.
+set -euo pipefail
+
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$REPO_DIR"
+for tool in jq python3 base64 mktemp; do
+  command -v "$tool" >/dev/null 2>&1 || { echo "ECHEC: outil requis introuvable : $tool" >&2; exit 1; }
+done
+
+WORK="$(mktemp -d)" || exit 1
+cleanup() { rm -rf "$WORK"; }
+trap cleanup EXIT
+
+fail() { echo "ECHEC: $*" >&2; exit 1; }
+pass() { echo "OK: $*"; }
+sent_count() { find "$WORK/sent" -maxdepth 1 -name 'msg.*.json' 2>/dev/null | wc -l | tr -d ' '; }
+sent_text() { jq -r '.text' "$WORK/sent/msg.$(printf '%03d' "$1").json"; }
+dsh_calls() { [ -f "$WORK/dsh/args.log" ] && wc -l < "$WORK/dsh/args.log" | tr -d ' ' || echo 0; }
+
+mkdir -p "$WORK/bin" "$WORK/archive/2026/12" "$WORK/sent" "$WORK/dsh" "$WORK/home"
+
+cat > "$WORK/bin/curl" <<'FAKE'
+#!/usr/bin/env bash
+set -euo pipefail
+cfg="" out="" body="" url=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --config) cfg="$2"; shift 2 ;;
+    -o) out="$2"; shift 2 ;;
+    --data-binary) body="${2#@}"; shift 2 ;;
+    -H|--max-time) shift 2 ;;
+    -sS) shift ;;
+    *) shift ;;
+  esac
+done
+url="$(sed -n 's/^url = "//; s/"$//p' "$cfg" | head -n 1)"
+[ -n "$out" ] || out=/dev/null
+if [[ "$url" == *"/getUpdates"* ]]; then
+  printf 'getUpdates %s\n' "$(printf '%s' "$url" | sed -E 's/.*getUpdates//')" >> "${FAKE_TG_LOG:?}"
+  if [ ! -e "${FAKE_TG_UPDATES_DONE:?}" ] && [ -s "${FAKE_TG_UPDATES_FILE:?}" ]; then
+    cp "${FAKE_TG_UPDATES_FILE}" "$out"
+    : > "${FAKE_TG_UPDATES_DONE}"
+  else
+    printf '{"ok":true,"result":[]}' > "$out"
+  fi
+  exit 0
+fi
+if [[ "$url" == *"/sendMessage"* ]]; then
+  n="$(find "${FAKE_TG_SENT:?}" -maxdepth 1 -name 'msg.*.json' | wc -l | tr -d ' ')"
+  cp "$body" "$FAKE_TG_SENT/msg.$(printf '%03d' "$((n + 1))").json"
+  printf 'sendMessage %s\n' "$(jq -r '.text' "$body" | head -n 1)" >> "${FAKE_TG_LOG:?}"
+  printf '{"ok":true,"result":{"message_id":1}}' > "$out"
+  exit 0
+fi
+printf '{"ok":false,"description":"url inattendue"}' > "$out"
+exit 0
+FAKE
+
+cat > "$WORK/bin/fake-dsh" <<'FAKE'
+#!/usr/bin/env bash
+set -euo pipefail
+prompt="$(cat)"
+n="$(find "${FAKE_DSH_DIR:?}" -maxdepth 1 -name 'prompt.*' | wc -l | tr -d ' ')"
+n=$((n + 1))
+printf '%s\n' "$prompt" > "$FAKE_DSH_DIR/prompt.$(printf '%03d' "$n")"
+printf '%s\n' "$*" >> "$FAKE_DSH_DIR/args.log"
+sid="session-test-0001"
+# Récupère l'identifiant de session explicitement demandé, sinon en crée un.
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--session-id" ]; then sid="$a"; fi
+  prev="$a"
+done
+if [ -f "${FAKE_DSH_FAIL:?}" ] && grep -q 'panne' "$FAKE_DSH_DIR/prompt.$(printf '%03d' "$n")"; then
+  echo "panne simulee" >&2
+  exit 1
+fi
+if grep -q 'Événement NixLab' "$FAKE_DSH_DIR/prompt.$(printf '%03d' "$n")"; then
+  text="Alerte générée pour l'événement."
+elif grep -q 'Quel est' "$FAKE_DSH_DIR/prompt.$(printf '%03d' "$n")"; then
+  text="Le lab est OK d'après le journal."
+elif grep -q 'Deuxième' "$FAKE_DSH_DIR/prompt.$(printf '%03d' "$n")"; then
+  text="Réponse à la deuxième question."
+else
+  text="Réponse générique de test."
+fi
+printf '{"type":"session","sessionId":"%s"}\n' "$sid"
+printf '{"type":"final","sessionId":"%s","text":"%s"}\n' "$sid" "$text"
+FAKE
+
+cat > "$WORK/bin/npm" <<'FAKE'
+#!/usr/bin/env bash
+exit 0
+FAKE
+chmod +x "$WORK/bin/curl" "$WORK/bin/fake-dsh" "$WORK/bin/npm"
+
+export PATH="$WORK/bin:/run/current-system/sw/bin:$PATH"
+export NIXLAB_EVENT_ARCHIVE="$WORK/archive"
+export NIXLAB_ASSISTANT_HOME="$WORK/home"
+export NIXLAB_ASSISTANT_WORKSPACE="$WORK/home/workspace"
+export NIXLAB_ASSISTANT_STATE_DIR="$WORK/home/state"
+export NIXLAB_ASSISTANT_DSH_DIR="$WORK/home/dsh"
+export DSH_HOME="$WORK/dsh-home"
+export NIXLAB_ASSISTANT_TEMPLATE_DIR="$REPO_DIR/containers/assistant/dsh"
+export NIXLAB_ASSISTANT_DSH_BIN="$WORK/bin/fake-dsh"
+export NOTIFY_COOLDOWN_SECONDS=21600
+export NIXLAB_ASSISTANT_POLL_TIMEOUT=0
+export NIXLAB_ASSISTANT_MAX_LOOPS=1
+export NIXLAB_ASSISTANT_LOOP_SLEEP=0
+export TELEGRAM_BOT_TOKEN="123456789:TESTTOKENSECRET"
+export TELEGRAM_CHAT_ID="987654321"
+export OPENCODE_GO_API_KEY="oc_sk_test_secret"
+export FAKE_TG_LOG="$WORK/telegram.log"
+export FAKE_TG_SENT="$WORK/sent"
+export FAKE_TG_UPDATES_FILE="$WORK/updates.json"
+export FAKE_TG_UPDATES_DONE="$WORK/updates.done"
+export FAKE_DSH_DIR="$WORK/dsh"
+export FAKE_DSH_FAIL="$WORK/dsh.fail"
+: > "$FAKE_TG_LOG"
+
+add_event() { # <id> <kind> <source> [exec_status]
+  local id="$1" kind="$2" source="$3" status="${4:-1}"
+  jq -n --arg id "$id" --arg kind "$kind" --arg source "$source" --arg status "$status" \
+    '{schema:1,id:$id,ts:1797760000,host:"homelab-01",kind:$kind,source:$source,
+      result:"exit-code",exec_status:$status,unit_state:"failed",
+      unit_file_state:"linked",triggered_by:"",causes:["cause de test"]}' \
+    > "$WORK/archive/2026/12/$id.json"
+}
+
+run_assistant() { # <logname>
+  local log="$WORK/$1.log" rc=0
+  rm -f "$FAKE_TG_UPDATES_DONE"
+  NIXLAB_ASSISTANT_MAX_LOOPS=1 bash scripts/assistant.sh > "$log" 2>&1 || rc=$?
+  [ "$rc" -eq 0 ] || { cat "$log" >&2; fail "assistant.sh a échoué (rc=$rc) — voir $1.log"; }
+}
+
+write_updates() { # <json>
+  printf '%s' "$1" > "$FAKE_TG_UPDATES_FILE"
+}
+
+# --- 1. amorçage : le passé n'est pas rejoué --------------------------------
+echo "=== 1. amorçage du curseur (pas de rejeu de l'archive existante) ==="
+add_event "20261220T000000Z-nixlab-health.service-aaaa" health.ok nixlab-health.service 0
+rm -f "$FAKE_TG_UPDATES_FILE"
+run_assistant "run-init"
+[ "$(sent_count)" -eq 0 ] || fail "aucun message ne doit être envoyé au premier démarrage"
+[ "$(dsh_calls)" -eq 0 ] || fail "DSH ne doit pas être appelé pour le passé"
+grep -q '20261220T000000Z-nixlab-health.service-aaaa' "$WORK/home/state/event-cursor" \
+  || fail "curseur d'événements non initialisé au dernier fait archivé"
+pass "curseur initialisé sans rejeu ni notification du passé"
+
+# --- 2. messages Telegram : filtrage chat, session, priorité évènements ------
+echo "=== 2. messages Telegram + événements (avertissement/erreur seulement) ==="
+add_event "20261220T000100Z-nixlab-health.service-bbbb" health.ok nixlab-health.service 0
+add_event "20261220T000200Z-nixlab-health.service-cccc" unit.failed nixlab-health.service 2
+add_event "20261220T000300Z-nixlab-vault-export.service-dddd" unit.failed nixlab-vault-export.service 1
+write_updates '{"ok":true,"result":[
+ {"update_id":100,"message":{"message_id":1,"chat":{"id":987654321,"type":"private"},"text":"Quel est l état du lab ?"}},
+ {"update_id":101,"message":{"message_id":2,"chat":{"id":111222333,"type":"private"},"date":1797760000,"text":"message ignoré autre chat"}},
+ {"update_id":102,"message":{"message_id":3,"chat":{"id":987654321,"type":"private"},"text":"Deuxième question"}}
+]}'
+run_assistant "run-nominal"
+[ "$(sent_count)" -eq 4 ] || { cat "$WORK/telegram.log" >&2; fail "4 messages attendus (2 réponses + 2 alertes), reçu $(sent_count)"; }
+[ "$(sent_text 1)" = "Le lab est OK d'après le journal." ] || fail "réponse au premier message utilisateur incorrecte"
+[ "$(sent_text 2)" = "Réponse à la deuxième question." ] || fail "réponse au deuxième message utilisateur incorrecte"
+grep -q "Alerte générée" "$WORK/sent/msg.003.json" || fail "alerte avertissement absente"
+grep -q "Alerte générée" "$WORK/sent/msg.004.json" || fail "alerte erreur absente"
+grep -q 'message ignoré autre chat' "$FAKE_TG_LOG" && fail "message d'un autre chat traité"
+[ "$(cat "$WORK/home/state/telegram-offset")" -eq 103 ] || fail "offset Telegram non avancé à 103"
+[ "$(dsh_calls)" -eq 4 ] || fail "4 appels DSH attendus (2 messages + 2 alertes), reçu $(dsh_calls)"
+grep -q 'Quel est l état du lab' "$WORK/dsh/prompt.001" || fail "prompt utilisateur non transmis à DSH"
+grep -q '"kind": "unit.failed"' "$WORK/dsh/prompt.003" || fail "événement health.ok notifié à tort"
+grep -q '"source": "nixlab-health.service"' "$WORK/dsh/prompt.003" \
+  || fail "événement d'avertissement absent du prompt DSH"
+grep -q '"source": "nixlab-vault-export.service"' "$WORK/dsh/prompt.004" \
+  || fail "événement d'erreur absent du prompt DSH"
+grep -q '20261220T000300Z-nixlab-vault-export.service-dddd' "$WORK/home/state/event-cursor" \
+  || fail "curseur non avancé après événements"
+grep -q -- '--session-id session-test-0001' "$WORK/dsh/args.log" || fail "session DSH non reprise sur les appels suivants"
+pass "messages filtrés par chat, session DSH reprise, seuls unit.failed notifiés (health.ok silencieux)"
+
+# --- 3. cooldown par source + faits silencieux ------------------------------
+echo "=== 3. cooldown par source et silence des battements de cœur ==="
+add_event "20261220T000400Z-nixlab-health.service-eeee" unit.failed nixlab-health.service 2
+add_event "20261220T000500Z-nixlab-schedule-watchdog.service-ffff" watchdog.ok nixlab-schedule-watchdog.service 0
+rm -f "$FAKE_TG_UPDATES_FILE"
+call_before="$(dsh_calls)"
+run_assistant "run-cooldown"
+[ "$(sent_count)" -eq 4 ] || fail "le cooldown doit empêcher un second envoi pour la même source"
+[ "$(dsh_calls)" -eq "$call_before" ] || fail "DSH ne doit pas être appelé quand le cooldown s'applique"
+grep -q 'cooldown' "$WORK/run-cooldown.log" || fail "journal sans trace du cooldown"
+grep -q '20261220T000500Z-nixlab-schedule-watchdog.service-ffff' "$WORK/home/state/event-cursor" \
+  || fail "curseur non avancé sur les faits silencieux"
+[ -f "$WORK/home/state/cooldowns/nixlab-health.service" ] || fail "fichier de cooldown de la source absent"
+[ -f "$WORK/home/state/cooldowns/nixlab-vault-export.service" ] || fail "fichier de cooldown de l'autre source absent"
+pass "cooldown par source appliqué ; watchdog.ok silencieux et archivé dans le curseur"
+
+# --- 4. échec DSH : réponse d'erreur, offset acquitté -----------------------
+echo "=== 4. échec DSH sur un message utilisateur ==="
+write_updates '{"ok":true,"result":[
+ {"update_id":200,"message":{"message_id":4,"chat":{"id":987654321,"type":"private"},"text":"Question en panne"}}
+]}'
+: > "$FAKE_DSH_FAIL"
+run_assistant "run-fail"
+[ "$(sent_count)" -eq 5 ] || fail "un message d'erreur Telegram était attendu après échec DSH"
+grep -q "Désolé" "$WORK/sent/msg.005.json" || fail "message d'erreur utilisateur absent"
+[ "$(cat "$WORK/home/state/telegram-offset")" -eq 201 ] || fail "offset non acquitté après échec DSH"
+grep -q 'panne simulee' "$WORK/run-fail.log" || fail "cause de l'échec DSH absente du journal"
+rm -f "$FAKE_DSH_FAIL"
+pass "échec DSH signalé sans secret et offset Telegram acquitté"
+
+# --- 5. modèles DSH copiés (configuration Beam Contributor) -----------------
+echo "=== 5. modèles DSH installés dans DSH_HOME ==="
+grep -q 'id: beam-contributor' "$DSH_HOME/cordis.patch.yml" || fail "modèle beam-contributor absent de la configuration DSH"
+grep -q 'provider: opencode-go' "$DSH_HOME/cordis.patch.yml" || fail "provider opencode-go absent"
+grep -q 'apiKeyEnv: OPENCODE_GO_API_KEY' "$DSH_HOME/cordis.patch.yml" || fail "référence de clé absente"
+grep -q 'OPENCODE_GO_API_KEY\|TELEGRAM_BOT_TOKEN\|oc_sk_' "$DSH_HOME/AGENTS.md" && fail "le rôle ne doit pas contenir de nom de secret"
+grep -q 'Assistant NixLab' "$DSH_HOME/AGENTS.md" || fail "instructions de rôle absentes"
+[ "$(grep -c 'TESTTOKENSECRET\|oc_sk_test_secret' "$WORK/telegram.log" "$DSH_HOME/cordis.patch.yml" 2>/dev/null | awk -F: '{s+=$2} END{print s+0}')" -eq 0 ] \
+  || fail "un secret de test apparaît dans les journaux ou la configuration"
+pass "configuration DSH copiée (opencode-go / beam-contributor) et aucun secret journalisé"
+
+echo "TOUS LES TESTS DE L'ASSISTANT SONT PASSÉS"
