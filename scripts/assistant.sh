@@ -44,7 +44,11 @@ _DSH_BIN="${NIXLAB_ASSISTANT_DSH_BIN:-}"
 _ARCHIVE="${NIXLAB_EVENT_ARCHIVE:-${EVENTS_DIR:-/var/lib/nixlab-events}/archive}"
 _COOLDOWN="${NOTIFY_COOLDOWN_SECONDS:-21600}"
 _TG_POLL_TIMEOUT="${NIXLAB_ASSISTANT_POLL_TIMEOUT:-5}"
-_DSH_TIMEOUT="${NIXLAB_ASSISTANT_DSH_TIMEOUT:-240}"
+_DSH_TIMEOUT="${NIXLAB_ASSISTANT_DSH_TIMEOUT:-900}"
+# Défaut DSH des nouvelles sessions (sous-agents compris) ; le drapeau de
+# _dsh_call bascule en plus la session persistante déjà existante.
+_DSH_PERMISSION_MODE="danger-full-access"
+export DSH_PERMISSION_MODE="$_DSH_PERMISSION_MODE"
 _TG_BASE="https://api.telegram.org"
 _MAX_LOOPS="${NIXLAB_ASSISTANT_MAX_LOOPS:-0}"
 _LOOP_SLEEP="${NIXLAB_ASSISTANT_LOOP_SLEEP:-0.2}"
@@ -168,7 +172,8 @@ _dsh_call() { # <fichier prompt>
     if [ -r "$_SESSION_FILE" ]; then
       sid="$(tr -d '[:space:]' < "$_SESSION_FILE" 2>/dev/null || true)"
     fi
-    local -a args=(--profile headless --json --approval-policy never)
+    local -a args=(--profile headless --json --approval-policy never
+      --permission-mode "$_DSH_PERMISSION_MODE")
     [ -n "$sid" ] && args+=(--session-id "$sid")
     rc=0
     (

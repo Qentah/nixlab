@@ -75,6 +75,7 @@ n="$(find "${FAKE_DSH_DIR:?}" -maxdepth 1 -name 'prompt.*' | wc -l | tr -d ' ')"
 n=$((n + 1))
 printf '%s\n' "$prompt" > "$FAKE_DSH_DIR/prompt.$(printf '%03d' "$n")"
 printf '%s\n' "$*" >> "$FAKE_DSH_DIR/args.log"
+printf '%s\n' "${DSH_PERMISSION_MODE:-}" >> "$FAKE_DSH_DIR/permission-mode-env.log"
 sid="session-test-0001"
 # Récupère l'identifiant de session explicitement demandé, sinon en crée un.
 prev=""
@@ -103,9 +104,18 @@ cat > "$WORK/bin/npm" <<'FAKE'
 #!/usr/bin/env bash
 exit 0
 FAKE
-chmod +x "$WORK/bin/curl" "$WORK/bin/fake-dsh" "$WORK/bin/npm"
+REAL_TIMEOUT="$(command -v timeout)"
+cat > "$WORK/bin/timeout" <<'FAKE'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$1" >> "${FAKE_TIMEOUT_LOG:?}"
+exec "${FAKE_REAL_TIMEOUT:?}" "$@"
+FAKE
+chmod +x "$WORK/bin/curl" "$WORK/bin/fake-dsh" "$WORK/bin/npm" "$WORK/bin/timeout"
 
 export PATH="$WORK/bin:/run/current-system/sw/bin:$PATH"
+export FAKE_TIMEOUT_LOG="$WORK/timeout.log"
+export FAKE_REAL_TIMEOUT="$REAL_TIMEOUT"
 export NIXLAB_EVENT_ARCHIVE="$WORK/archive"
 export NIXLAB_ASSISTANT_HOME="$WORK/home"
 export NIXLAB_ASSISTANT_WORKSPACE="$WORK/home/workspace"
@@ -190,7 +200,14 @@ grep -q '"source": "nixlab-vault-export.service"' "$WORK/dsh/prompt.004" \
 grep -q '20261220T000300Z-nixlab-vault-export.service-dddd' "$WORK/home/state/event-cursor" \
   || fail "curseur non avancé après événements"
 grep -q -- '--session-id session-test-0001' "$WORK/dsh/args.log" || fail "session DSH non reprise sur les appels suivants"
+[ "$(sort -u "$FAKE_TIMEOUT_LOG")" = "900" ] \
+  || fail "timeout DSH par défaut attendu à 900 s, reçu : $(sort -u "$FAKE_TIMEOUT_LOG" | tr '\n' ' ')"
+[ "$(grep -c -- '--permission-mode danger-full-access' "$WORK/dsh/args.log")" -eq "$(dsh_calls)" ] \
+  || fail "opérations hors workspace non autorisées par défaut pour tous les appels DSH"
+[ "$(sort -u "$WORK/dsh/permission-mode-env.log")" = "danger-full-access" ] \
+  || fail "défaut DSH_PERMISSION_MODE différent de danger-full-access pour les nouvelles sessions"
 pass "messages filtrés par chat, session DSH reprise, seuls unit.failed notifiés (health.ok silencieux)"
+pass "timeout DSH par défaut de 900 s et accès complet hors workspace"
 
 # --- 3. cooldown par source + faits silencieux ------------------------------
 echo "=== 3. cooldown par source et silence des battements de cœur ==="

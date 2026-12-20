@@ -43,6 +43,17 @@ let
     pkg-config
   ];
 
+  # PinchTab (binaire Go et Chromium) vit dans le workspace persistant, hors
+  # Nix. Le wrapper fixe sa configuration et le PATH vers le Chromium du profil
+  # Nix local, pour que la CLI et le service utilisent la même installation.
+  pinchtabConfig = "/var/lib/nixlab-assistant/workspace/pinchtab-config.json";
+  pinchtabCli = pkgs.writeScriptBin "pinchtab" ''
+    #!${pkgs.bash}/bin/bash
+    export PINCHTAB_CONFIG=${lib.escapeShellArg pinchtabConfig}
+    export PATH=/var/lib/nixlab-assistant/workspace/nix-profile/bin:$PATH
+    exec /var/lib/nixlab-assistant/workspace/pinchtab/pinchtab-bin "$@"
+  '';
+
   assistantCli = pkgs.writeScriptBin "nixlab-assistant" ''
     #!${pkgs.bash}/bin/bash
     set -euo pipefail
@@ -71,7 +82,7 @@ in
     shell = pkgs.bash;
   };
 
-  environment.systemPackages = assistantDeps ++ [ assistantCli ];
+  environment.systemPackages = assistantDeps ++ [ assistantCli pinchtabCli ];
 
   # Documentation et configuration DSH (non secrètes) livrées par le store.
   environment.etc = {
@@ -97,8 +108,8 @@ in
   systemd.services.nixlab-assistant = {
     description = "Assistant NixLab : DSH (Beam Contributor) via Telegram";
     wantedBy = [ "multi-user.target" ];
-    after = [ "network-online.target" ];
-    wants = [ "network-online.target" ];
+    after = [ "network-online.target" "pinchtab.service" ];
+    wants = [ "network-online.target" "pinchtab.service" ];
     path = [ officialNode ] ++ assistantDeps;
     environment = {
       HOME = "/var/lib/nixlab-assistant";
@@ -111,6 +122,7 @@ in
       NIXLAB_EVENT_ARCHIVE = "${cfg.events.dir}/archive";
       NOTIFY_COOLDOWN_SECONDS = toString cfg.notify.cooldownSeconds;
       NIXLAB_ASSISTANT_DSH_VERSION = dshVersion;
+      PINCHTAB_CONFIG = pinchtabConfig;
     };
     serviceConfig = {
       Type = "simple";
@@ -135,6 +147,28 @@ in
       # AF_NETLINK pour la résolution DNS de Node, AF_INET/AF_INET6 pour
       # Telegram et OpenCode Go, AF_UNIX pour les sockets locaux de Node.
       RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" "AF_NETLINK" ];
+    };
+  };
+
+  systemd.services.pinchtab = {
+    description = "PinchTab : serveur de contrôle de Chromium pour l'assistant";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "network-online.target" ];
+    wants = [ "network-online.target" ];
+    path = assistantDeps ++ [ pinchtabCli ];
+    environment = {
+      HOME = "/var/lib/nixlab-assistant";
+      PINCHTAB_CONFIG = pinchtabConfig;
+    };
+    serviceConfig = {
+      Type = "simple";
+      ExecStart = "${pinchtabCli}/bin/pinchtab server";
+      User = "assistant";
+      Group = "assistant";
+      WorkingDirectory = "/var/lib/nixlab-assistant/workspace";
+      Restart = "on-failure";
+      RestartSec = 3;
+      UMask = "0027";
     };
   };
 

@@ -404,8 +404,16 @@ Poste opérateur (Windows)
     - **Telegram entrant** : `getUpdates` en long polling (5 s), filtre strict
       `TELEGRAM_CHAT_ID`, file séquentielle, offset persistant
       `/var/lib/nixlab-assistant/state/telegram-offset` ; un message = un appel
-      `dsh --profile headless --json --approval-policy never` avec reprise de
-      session (`state/session-id`, workspace fixe `/var/lib/nixlab-assistant/workspace`).
+      `dsh --profile headless --json --approval-policy never --permission-mode danger-full-access`
+      avec reprise de session (`state/session-id`, workspace fixe
+      `/var/lib/nixlab-assistant/workspace`). Chaque appel, y compris une session
+      reprise, dispose ainsi du sandbox DSH `danger-full-access` (opérations hors
+      du workspace autorisées par défaut), et le service exporte
+      `DSH_PERMISSION_MODE=danger-full-access` pour les nouvelles sessions DSH
+      (sous-agents compris). Le service systemd reste confiné à
+      `/var/lib/nixlab-assistant` par `ProtectSystem=strict`/`ReadWritePaths` et
+      l'utilisateur `assistant`. Timeout par défaut d'un appel DSH : 900 s
+      (`NIXLAB_ASSISTANT_DSH_TIMEOUT`).
       Pendant la génération, l'assistant envoie `sendChatAction` `typing`
       (immédiatement puis toutes les 4 s, `NIXLAB_ASSISTANT_TYPING_INTERVAL`),
       pour les réponses comme pour les alertes d'événements ; l'indicateur
@@ -446,6 +454,12 @@ Poste opérateur (Windows)
       transmis au processus DSH enfant ; `OPENCODE_GO_API_KEY` l'est (requis
       par DSH). Instructions de rôle et règle de non-divulgation des secrets :
       `containers/assistant/dsh/AGENTS.md` (identité « Qenta »).
+    - **PinchTab** : `pinchtab.service` (utilisateur `assistant`) maintient le
+      serveur local `pinchtab server` sur `127.0.0.1:9867`. La CLI `pinchtab`
+      (wrapper Nix) charge `/var/lib/nixlab-assistant/workspace/pinchtab-config.json`
+      et ajoute le Chromium du profil Nix du workspace au PATH. Le binaire Go
+      et Chromium sont installés dans le workspace persistant (hors Nix) ; le
+      serveur n'est pas publié hors du conteneur.
     - **Secrets** : `/etc/nixlab/assistant.env` (0600 root) dans le conteneur,
       construit par `deploy.sh secrets` à partir de `/etc/nixlab/telegram.env`
       et `/etc/nixlab/opencode-go.key` (source poste/opérateur
@@ -646,7 +660,7 @@ hosts/homelab-01/events.nix       Journal d'événements : CLI nixlab-event (pub
 hosts/homelab-01/tailscale.nix     Tailscale optionnel : client simple, autoconnexion par fichier de clé, sans routing features
 containers/base/configuration.nix  Modèle d'image minimal (DHCP)
 containers/vaultwarden/configuration.nix  Vaultwarden :8222, réseau statique, nftables (22/8222 depuis la passerelle)
-containers/assistant/configuration.nix    Assistant : nixlab-assistant.service (DSH headless + Telegram), Node officiel, état persistant
+containers/assistant/configuration.nix    Assistant : nixlab-assistant.service (DSH headless + Telegram), pinchtab.service/CLI (Chromium), Node officiel, état persistant
 containers/assistant/node-official.nix    Node.js officiel 24.22.3 patché NixOS (addon natif DSH)
 containers/assistant/dsh/cordis.patch.yml Provider opencode-go / modèle beam-contributor (sans clé)
 containers/assistant/dsh/AGENTS.md        Instructions de rôle de l'agent (identité Qenta)
@@ -749,7 +763,10 @@ Instance dédiée créée par `deploy.sh instances` ; configuration
   dans `DSH_HOME=/var/lib/nixlab-assistant/dsh-home` ;
 - interroge Telegram (`getUpdates`, long polling 5 s), traite uniquement le chat
   `TELEGRAM_CHAT_ID`, appelle DSH en headless par message (session persistante
-  `state/session-id`), envoie la réponse finale découpée ≤ 3 500 unités ;
+  `state/session-id`, timeout 900 s par défaut, mode de permission
+  `danger-full-access` à chaque appel et `DSH_PERMISSION_MODE=danger-full-access`
+  pour les nouvelles sessions/sous-agents, y compris hors workspace), envoie la
+  réponse finale découpée ≤ 3 500 unités ;
 - notifie les événements notifiables (`*.failed`, `*.warning`, `*.warn`,
   `*.error`, `*.critical`) détectés dans l'archive montée ro, avec cooldown par
   source dans `state/cooldowns/` (6 h) et 3 tentatives max par fait ; les
@@ -757,10 +774,15 @@ Instance dédiée créée par `deploy.sh instances` ; configuration
 - le jeton Telegram n'est pas transmis au processus DSH enfant ;
   `OPENCODE_GO_API_KEY` l'est (exigé par DSH). L'IA lit tout le conteneur
   (archive, `/etc/nixlab/NixLab-AGENTS.md`, état) mais rien de l'hôte.
+- `pinchtab` (CLI + `pinchtab.service`, utilisateur `assistant`) est disponible
+  pour DSH : wrapper Nix sur `/run/current-system/sw/bin/pinchtab`, configuration
+  `.../pinchtab-config.json`, Chromium du profil Nix du workspace. Le serveur
+  écoute uniquement `127.0.0.1:9867` (aucun port publié).
 
 Diagnostic : `sudo incus exec assistant-01 -- journalctl -u nixlab-assistant -n 80`
 (ne pas afficher les secrets), `sudo incus exec assistant-01 -- systemctl status
-nixlab-assistant`, `sudo incus exec assistant-01 -- ls /var/lib/nixlab-assistant/state`.
+nixlab-assistant`, `sudo incus exec assistant-01 -- systemctl status pinchtab`,
+`sudo incus exec assistant-01 -- ls /var/lib/nixlab-assistant/state`.
 Tests locaux : `bash tests/assistant.sh` (doublures DSH/curl, aucun envoi réel)
 et `bash tests/events-journal.sh` ; sur l'hôte, `python3` est requis par le test
 assistant (ex. `nix shell nixpkgs#python3 --command bash tests/assistant.sh`).
