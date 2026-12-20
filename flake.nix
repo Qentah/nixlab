@@ -25,10 +25,6 @@
       # configuration conteneur (image de base et instances).
       lxcContainer = "${nixpkgs}/nixos/modules/virtualisation/lxc-container.nix";
 
-      # Modules applicatifs injectés dans les instances (pas via imports dans
-      # les configs conteneur : `pkgs` n'y est pas accessible sans récursion).
-      vaultwardenModule = "${nixpkgs}/nixos/modules/services/security/vaultwarden/default.nix";
-
       # Module list commun aux configurations conteneur. Pas de module Incus
       # côté conteneur : incusd (hôte) pilote les conteneurs sans agent
       # invité — l'agent nixpkgs exige des disques 9p/cdrom réservés aux VM
@@ -61,10 +57,12 @@
         };
 
         # --- Instances réelles (configs complètes, appliquées via deploy.sh) ---
+        # Le module Vaultwarden de nixpkgs est déjà importé par module-list.nix
+        # (`services/security/vaultwarden`) : ne pas le réinjecter ici, sinon
+        # l'option services.bitwarden_rs est déclarée deux fois (échec eval).
         vault-01 = lib.nixosSystem {
           inherit system;
           modules = containerModules ++ [
-            vaultwardenModule
             ./containers/vaultwarden/configuration.nix
           ];
         };
