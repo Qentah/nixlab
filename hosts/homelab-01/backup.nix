@@ -95,6 +95,9 @@ in
     serviceConfig = {
       Type = "oneshot";
       Nice = 10;
+      # Borne la fenêtre froide (Vaultwarden arrêté) ; le trap EXIT du script
+      # redémarre le service sur SIGTERM, y compris en cas de timeout systemd.
+      TimeoutStartSec = "5min";
     };
     script = "exec ${backupCli}/bin/nixlab-vault-backup snapshot";
   };
@@ -111,9 +114,15 @@ in
   # --- Export complet quotidien chiffré vers les cibles déclarées ---
   systemd.services.nixlab-vault-export = {
     description = "Export complet quotidien chiffré de Vaultwarden (cibles distantes déclarées)";
+    # Au boot, Persistent=true peut déclencher les deux oneshots : l'export
+    # attend la fin du snapshot (et le tire dans sa transaction) pour ne pas
+    # exporter un snapshot périmé ni courir pendant la fenêtre froide.
+    after = [ "nixlab-vault-snapshot.service" ];
+    wants = [ "nixlab-vault-snapshot.service" ];
     serviceConfig = {
       Type = "oneshot";
       Nice = 10;
+      TimeoutStartSec = "45min";
     };
     script = "exec ${backupCli}/bin/nixlab-vault-backup export-daily";
   };

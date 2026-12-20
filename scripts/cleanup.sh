@@ -56,7 +56,9 @@ require_cmd jq
 require_cmd incus
 require_cmd sudo
 
-PROFILES_DIR="/nix/var/nix/profiles"
+# Surcharge de test uniquement (hors hôte) : permet de simuler un profil dans
+# un dossier temporaire sans dépendre de /nix.
+PROFILES_DIR="${NIXLAB_PROFILES_DIR:-/nix/var/nix/profiles}"
 SYSTEM_PROFILE="$PROFILES_DIR/system"
 ASSISTANT_NPM_CACHE_ROOT="/var/lib/nixlab-assistant/.npm"
 
@@ -194,10 +196,12 @@ cleanup_container() { # cleanup_container <instance>
     else
       incus exec "$inst" -- nix-env --profile "$SYSTEM_PROFILE" --delete-generations "${to_delete[@]}"
       log "générations NixOS $inst supprimées : ${to_delete[*]}"
-      incus exec "$inst" -- test -L "$PROFILES_DIR/system-$current-link" \
+      # Noms de liens explicites : « $current-link » se lit à tort comme la
+      # variable current_link ; on dérive le nom du numéro de génération.
+      incus exec "$inst" -- test -L "$PROFILES_DIR/system-${current}-link" \
         || die "génération courante $inst absente après purge (rollback menacé)"
       if [ -n "$previous" ]; then
-        incus exec "$inst" -- test -L "$PROFILES_DIR/system-$previous-link" \
+        incus exec "$inst" -- test -L "$PROFILES_DIR/system-${previous}-link" \
           || die "génération précédente $inst absente après purge (rollback menacé)"
       fi
     fi

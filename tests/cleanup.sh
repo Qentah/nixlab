@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Régression cleanup : les deux conteneurs NixOS sont élagués (courante +
-# précédente conservées, puis GC), et seul assistant-01 perd son cache npm
-# régénérable. À exécuter sur l'hôte (le profil système hôte est lu).
+# Régression cleanup (hermétique) : les deux conteneurs NixOS sont élagués
+# (courante + précédente conservées, puis GC), et seul assistant-01 perd son
+# cache npm régénérable. Aucune dépendance à Nix ni /nix : le profil de l'hôte
+# et ceux des conteneurs sont de faux liens dans $TMPROOT (NIXLAB_PROFILES_DIR),
+# et la doublure incus refuse tout chemin de lien inexistant (test -L réel).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -11,8 +13,16 @@ trap 'rm -rf -- "$TMPROOT"' EXIT
 WORK="$TMPROOT/repo"
 BIN="$TMPROOT/bin"
 STATE="$TMPROOT/state"
-mkdir -p "$WORK/scripts" "$BIN" "$STATE" "$TMPROOT/home"
+PROFILES="$TMPROOT/profiles"
+mkdir -p "$WORK/scripts" "$BIN" "$STATE" "$TMPROOT/home" "$PROFILES"
 cp "$ROOT/scripts/cleanup.sh" "$ROOT/scripts/lab.env" "$ROOT/scripts/lib.sh" "$WORK/scripts/"
+
+# Faux profils : générations 1 à 7, hôte courant = 5, vault-01 courant = 4,
+# assistant-01 courant = 7. Aucun /nix n'est créé ni lu.
+for n in 1 2 3 4 5 6 7; do
+  ln -s "/nix/store/gen-$n" "$PROFILES/system-$n-link"
+done
+ln -s "system-5-link" "$PROFILES/system"
 
 cat > "$BIN/nix" <<'EOF'
 #!/usr/bin/env bash
@@ -89,7 +99,7 @@ case "$cmd" in
         if [ "${1:-}" = -f ]; then
           case "${2:-}" in
             /run/current-system) printf '/nix/store/runtime\n' ;;
-            /nix/var/nix/profiles/system)
+            */profiles/system|/nix/var/nix/profiles/system)
               if [ "$inst" = "${TEST_DESYNC_INSTANCE:-__none__}" ]; then
                 printf '/nix/store/old-profile\n'
               else
@@ -98,22 +108,34 @@ case "$cmd" in
               ;;
             *) exit 1 ;;
           esac
-        elif [ "${1:-}" = /nix/var/nix/profiles/system ]; then
+        elif [[ "${1:-}" == */profiles/system || "${1:-}" == /nix/var/nix/profiles/system ]]; then
           if [ "$inst" = assistant-01 ]; then printf 'system-7-link\n'; else printf 'system-4-link\n'; fi
+        else
+          exit 1
         fi
         ;;
       ls)
-        if [ "$inst" = assistant-01 ]; then
-          for n in 1 2 3 4 5 6 7; do printf 'system-%s-link\n' "$n"; done
-        else
-          for n in 1 2 3 4; do printf 'system-%s-link\n' "$n"; done
-        fi
+        # Le dossier de profils passé par cleanup.sh doit exister réellement.
+        [ -d "${1:-}" ] || { printf 'dossier de profils absent: %s\n' "${1:-}" >&2; exit 1; }
+        ls "${1:-}"
         ;;
       nix-env|nix|rm)
         exit 0
         ;;
       test)
-        exit 0
+        # Doublure stricte : un lien testé doit exister réellement sur le
+        # disque (fait échouer l'ancien chemin « system-system-N-link »).
+        case "${1:-}" in
+          -L)
+            [ -L "${2:-}" ] || { printf 'lien absent: %s\n' "${2:-}" >&2; exit 1; }
+            ;;
+          -e)
+            exit 0
+            ;;
+          *)
+            exit 0
+            ;;
+        esac
         ;;
       *)
         printf 'incus exec inattendu: %s %s %s\n' "$inst" "$sub" "$*" >&2
@@ -144,6 +166,7 @@ run_cleanup() {
   local calls="$1" out="$2" err="$3"
   shift 3
   PATH="$BIN:$PATH" HOME="$TMPROOT/home" TEST_CALLS="$calls" TEST_INCUS="$BIN/incus" \
+    NIXLAB_PROFILES_DIR="$PROFILES" \
     TEST_DESYNC_INSTANCE="${TEST_DESYNC_INSTANCE:-__none__}" TEST_STOPPED_INSTANCE="${TEST_STOPPED_INSTANCE:-__none__}" \
     bash "$WORK/scripts/cleanup.sh" "$@" >"$out" 2>"$err"
 }
@@ -156,6 +179,8 @@ if ! run_cleanup "$DRY_CALLS" "$DRY_OUT" "$DRY_ERR" --dry-run; then
   cat "$DRY_OUT" "$DRY_ERR" >&2
   fail "le dry-run a échoué"
 fi
+assert_contains "$DRY_OUT" "générations NixOS hôte : courante=5, précédente conservée=4, à supprimer=1 2 3" \
+  "le plan hôte doit garder les générations 4 et 5"
 assert_contains "$DRY_OUT" "générations NixOS assistant-01 : courante=7, précédente conservée=6, à supprimer=1 2 3 4 5" \
   "le plan assistant-01 doit garder les générations 6 et 7"
 assert_contains "$DRY_OUT" "générations NixOS vault-01 : courante=4, précédente conservée=3, à supprimer=1 2" \
@@ -168,15 +193,30 @@ assert_not_contains "$DRY_CALLS" "incus exec assistant-01 -- nix store gc" \
   "le dry-run ne doit pas lancer le GC dans assistant-01"
 assert_not_contains "$DRY_CALLS" "incus exec assistant-01 -- rm -rf" \
   "le dry-run ne doit pas supprimer le cache npm"
+assert_not_contains "$DRY_CALLS" "sudo nix-env" \
+  "le dry-run ne doit pas supprimer de génération hôte"
 
 if ! run_cleanup "$RUN_CALLS" "$RUN_OUT" "$RUN_ERR"; then
   cat "$RUN_OUT" "$RUN_ERR" >&2
   fail "le nettoyage a échoué"
 fi
-assert_contains "$RUN_CALLS" "incus exec assistant-01 -- nix-env --profile /nix/var/nix/profiles/system --delete-generations 1 2 3 4 5" \
+assert_contains "$RUN_CALLS" "incus exec assistant-01 -- nix-env --profile $PROFILES/system --delete-generations 1 2 3 4 5" \
   "assistant-01 doit supprimer les générations 1 à 5"
-assert_contains "$RUN_CALLS" "incus exec vault-01 -- nix-env --profile /nix/var/nix/profiles/system --delete-generations 1 2" \
+assert_contains "$RUN_CALLS" "incus exec vault-01 -- nix-env --profile $PROFILES/system --delete-generations 1 2" \
   "vault-01 doit supprimer les générations 1 et 2"
+# Vérification réelle des chemins de liens (chemin corrigé, jamais doublé).
+assert_contains "$RUN_CALLS" "incus exec assistant-01 -- test -L $PROFILES/system-7-link" \
+  "assistant-01 doit vérifier le lien réel de la génération courante 7"
+assert_contains "$RUN_CALLS" "incus exec assistant-01 -- test -L $PROFILES/system-6-link" \
+  "assistant-01 doit vérifier le lien réel de la génération précédente 6"
+assert_contains "$RUN_CALLS" "incus exec vault-01 -- test -L $PROFILES/system-4-link" \
+  "vault-01 doit vérifier le lien réel de la génération courante 4"
+assert_contains "$RUN_CALLS" "incus exec vault-01 -- test -L $PROFILES/system-3-link" \
+  "vault-01 doit vérifier le lien réel de la génération précédente 3"
+assert_not_contains "$RUN_CALLS" "system-system-" \
+  "le chemin de lien ne doit jamais être doublé (system-system-N-link)"
+assert_contains "$RUN_CALLS" "sudo nix-env --profile $PROFILES/system --delete-generations 1 2 3" \
+  "l'hôte doit supprimer les générations 1 à 3"
 assert_contains "$RUN_CALLS" "incus exec assistant-01 -- rm -rf -- /var/lib/nixlab-assistant/.npm/_cacache" \
   "assistant-01 doit purger son cache npm"
 assert_contains "$RUN_CALLS" "incus exec assistant-01 -- rm -rf -- /var/lib/nixlab-assistant/.npm/_logs" \
@@ -188,7 +228,7 @@ assert_contains "$RUN_CALLS" "incus exec vault-01 -- nix store gc" \
 assert_not_contains "$RUN_CALLS" "incus exec vault-01 -- rm -rf" \
   "vault-01 ne doit pas recevoir le nettoyage npm"
 
-del_line="$(grep -Fn 'incus exec assistant-01 -- nix-env --profile /nix/var/nix/profiles/system --delete-generations 1 2 3 4 5' "$RUN_CALLS" | cut -d: -f1 | head -1)"
+del_line="$(grep -Fn "incus exec assistant-01 -- nix-env --profile $PROFILES/system --delete-generations 1 2 3 4 5" "$RUN_CALLS" | cut -d: -f1 | head -1)"
 gc_line="$(grep -Fn 'incus exec assistant-01 -- nix store gc' "$RUN_CALLS" | cut -d: -f1 | head -1)"
 [ "$del_line" -lt "$gc_line" ] || fail "le GC assistant-01 doit suivre la suppression des générations"
 
@@ -212,4 +252,4 @@ assert_contains "$STOP_ERR" "instance assistant-01 absente ou non démarrée (St
 assert_not_contains "$STOP_CALLS" "incus exec assistant-01 --" \
   "aucune commande ne doit être exécutée dans une instance arrêtée"
 
-printf 'OK cleanup : plans et exécution assistant-01/vault-01 validés\n'
+printf 'OK cleanup : plans et exécution assistant-01/vault-01 validés (hermétique, sans Nix)\n'
