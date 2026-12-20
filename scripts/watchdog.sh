@@ -104,6 +104,17 @@ nixlab_watchdog_main() {
     log_warn "surveillance des tâches planifiées : ${errors} anomalie(s) — voir ci-dessus"
     return 1
   fi
+  # Fait silencieux (watchdog.ok) publié dans le journal d'événements ; les
+  # anomalies passent par OnFailure= → nixlab-event-trap@.
+  local cli="${NIXLAB_EVENT_CLI:-nixlab-event}" rc=0
+  if command -v "$cli" >/dev/null 2>&1; then
+    "$cli" publish "watchdog.ok" "nixlab-schedule-watchdog.service" >/dev/null 2>&1 || rc=$?
+  elif [ -n "${REPO_DIR:-}" ] && [ -f "${REPO_DIR}/scripts/event.sh" ]; then
+    bash "${REPO_DIR}/scripts/event.sh" publish "watchdog.ok" "nixlab-schedule-watchdog.service" >/dev/null 2>&1 || rc=$?
+  else
+    log_warn "publication de l'événement watchdog.ok impossible : nixlab-event introuvable"
+  fi
+  [ "$rc" -eq 0 ] || log_warn "publication de l'événement watchdog.ok échouée (code $rc)"
   log "OK : les 4 minuteries planifiées sont actives et récentes"
 }
 

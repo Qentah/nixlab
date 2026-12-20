@@ -158,6 +158,27 @@ health_warn() {
   HEALTH_WARNINGS=$((HEALTH_WARNINGS + 1))
 }
 
+# Publie un fait silencieux (health.ok / deep.ok) dans le journal
+# d'événements. Un échec de publication est signalé mais ne fait pas échouer
+# le contrôle de santé (le journal reste consultable dans le journal systemd).
+_health_publish_event() { # _health_publish_event <kind> <source>
+  local kind="$1" source="$2" cli="${NIXLAB_EVENT_CLI:-nixlab-event}" rc=0
+  if command -v "$cli" >/dev/null 2>&1; then
+    "$cli" publish "$kind" "$source" >/dev/null 2>&1 || rc=$?
+  elif [ -n "${REPO_DIR:-}" ] && [ -f "${REPO_DIR}/scripts/event.sh" ]; then
+    bash "${REPO_DIR}/scripts/event.sh" publish "$kind" "$source" >/dev/null 2>&1 || rc=$?
+  else
+    log_warn "publication de l'événement $kind impossible : nixlab-event introuvable"
+    return 0
+  fi
+  if [ "$rc" -ne 0 ]; then
+    log_warn "publication de l'événement $kind ($source) échouée (code $rc)"
+  else
+    log "événement $kind publié ($source)"
+  fi
+  return 0
+}
+
 health_require_tools() {
   local tool
   for tool in awk curl date df flock grep jq openssl ss tee timeout tr; do
@@ -310,6 +331,11 @@ health_check_services() {
   systemctl is-active --quiet caddy \
     || die "service caddy inactif sur l'hôte — voir « systemctl status caddy » et « journalctl -u caddy »"
   log "OK : caddy actif sur l'hôte"
+
+  log "relais d'événements sur l'hôte :"
+  systemctl is-active --quiet nixlab-event-relay.service \
+    || die "service nixlab-event-relay inactif sur l'hôte — voir « systemctl status nixlab-event-relay » et « journalctl -u nixlab-event-relay »"
+  log "OK : relais d'événements actif (journal → notification)"
 
   _health_check_tailscale
 }
@@ -731,6 +757,11 @@ nixlab_health_main() {
   if [ "$HEALTH_WARNINGS" -gt 0 ]; then
     log_warn "santé dégradée : ${HEALTH_WARNINGS} avertissement(s) (voir ci-dessus)"
     return 2
+  fi
+  if [ "$deep" -eq 1 ]; then
+    _health_publish_event "deep.ok" "nixlab-health-deep.service"
+  else
+    _health_publish_event "health.ok" "nixlab-health.service"
   fi
   log "santé OK"
 }

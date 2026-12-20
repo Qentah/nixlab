@@ -6,8 +6,10 @@
 #     ancien selon les seuils nixlab.health.* / nixlab.backup.* ;
 #   - en cas de manquement, le service échoue après avoir écrit des lignes
 #     `[watchdog] AVERTISSEMENT : …` dans son journal ; `OnFailure=` (déclaré
-#     dans notify.nix) déclenche `nixlab-notify@.service`, qui extrait ces
-#     lignes comme détail lisible du message Telegram ;
+#     dans notify.nix) déclenche `nixlab-event-trap@.service`, qui publie un
+#     fait `unit.failed` (causes extraites du journal) dans le journal
+#     d'événements ; le relais décide ensuite de la notification Telegram ;
+#   - en cas de succès, un fait silencieux `watchdog.ok` est publié ;
 #   - le contrôle léger `nixlab-health` vérifie en retour que la minuterie de
 #     surveillance est active et récente : les deux se couvrent mutuellement.
 # Les constantes viennent de nixlab.* (modules/common.nix) ; le wrapper les

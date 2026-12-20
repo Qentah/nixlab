@@ -265,9 +265,32 @@ in
       };
     };
 
-    # Notifications Telegram des échecs d'unités systemd (hôte uniquement).
-    # Un même échec persistant n'est pas répété à chaque tick : cooldown par
-    # unité, état persistant dans /var/lib/nixlab-notify.
+    # Journal d'événements partagé (hôte + futurs consommateurs) : les faits
+    # (échecs systemd, signaux de santé, watchdog) sont publiés dans un dossier
+    # puis relayés vers Telegram.
+    events = {
+      dir = lib.mkOption {
+        type = lib.types.str;
+        default = "/var/lib/nixlab-events";
+        description = ''
+          Dossier du journal d'événements NixLab (inbox/, archive/,
+          dead-letter/), partagé entre producteurs, relais et futurs
+          consommateurs (montage lecture seule dans un conteneur Incus).
+        '';
+      };
+      archiveDays = lib.mkOption {
+        type = lib.types.int;
+        default = 30;
+        description = ''
+          Rétention (jours) des événements archivés par le relais ; les faits
+          plus anciens sont purgés automatiquement.
+        '';
+      };
+    };
+
+    # Notifications Telegram des événements (hôte uniquement). Un même échec
+    # persistant n'est pas répété à chaque tick : cooldown par unité source,
+    # état persistant du relais dans /var/lib/nixlab-event-relay.
     notify = {
       cooldownSeconds = lib.mkOption {
         type = lib.types.int;
@@ -318,6 +341,10 @@ in
       {
         assertion = cfg.notify.cooldownSeconds >= 0;
         message = "nixlab.notify.cooldownSeconds doit être un entier positif ou nul.";
+      }
+      {
+        assertion = lib.hasPrefix "/" cfg.events.dir && cfg.events.archiveDays >= 1;
+        message = "nixlab.events.dir doit être un chemin absolu et archiveDays un entier positif.";
       }
     ];
   };

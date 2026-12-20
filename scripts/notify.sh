@@ -1,19 +1,24 @@
 #!/usr/bin/env bash
-# Notifications Telegram des échecs d'unités systemd NixLab.
+# Envoi Telegram des événements NixLab (service de sortie, sans politique).
 #
 # Usage :
-#   nixlab-notify <unité-en-échec>   alerte d'échec (appelée par OnFailure=)
-#   nixlab-notify --test             envoie un message de test, sans état
-#   nixlab-notify --help             aide
+#   nixlab-notify             lit un événement JSON sur stdin (socket systemd)
+#                             et envoie le message Telegram correspondant
+#   nixlab-notify --test      envoie un message de test, sans état
+#   nixlab-notify --help      aide
+#
+# Le relais (nixlab-event-relay) décide de ce qui est notifié et applique le
+# cooldown ; ce service ne fait que rendre le fait en message HTML lisible et
+# l'envoyer. Il ne lit ni le journal systemd ni l'état système.
 #
 # Le jeton et le chat_id sont lus dans /etc/nixlab/telegram.env (0600 root) ou,
 # sous systemd, dans le fichier fourni par LoadCredential. Le jeton n'apparaît
 # jamais dans les arguments de curl (URL transmise par --config sur stdin), ni
-# dans les journaux. Les alertes sont limitées par unité avec un cooldown
-# persistant ; un échec d'envoi n'enregistre pas l'alerte comme envoyée.
+# dans les journaux.
 #
 # Deux modes d'exécution :
-#   - dépôt : `bash scripts/notify.sh ...` (source lab.env + lib.sh) ;
+#   - dépôt : `bash scripts/notify.sh --test` ou `< event.json` (source lab.env
+#     + lib.sh) ;
 #   - paquet Nix `nixlab-notify` (hosts/homelab-01/notify.nix) : les constantes
 #     sont injectées par le wrapper et lib.sh est sourcé avant ce fichier.
 set -euo pipefail
@@ -30,26 +35,22 @@ if [ "${NIXLAB_NOTIFY_PACKAGED:-0}" != "1" ]; then
 fi
 
 _NIXLAB_NOTIFY_ENV_FILE="${NIXLAB_TELEGRAM_ENV_FILE:-/etc/nixlab/telegram.env}"
-_NIXLAB_NOTIFY_STATE_FILE="${NIXLAB_NOTIFY_STATE_FILE:-/var/lib/nixlab-notify/notify-state.env}"
-_NIXLAB_NOTIFY_LOCK_FILE="${NIXLAB_NOTIFY_LOCK_FILE:-/var/lib/nixlab-notify/notify.lock}"
-_NIXLAB_NOTIFY_LOCK_WAIT="${NIXLAB_NOTIFY_LOCK_WAIT:-60}"
-_NOTIFY_LOCK_FD=""
-_NOTIFY_LOCK_HELD=0
 
 usage() {
   cat <<'USAGE'
-Usage : nixlab-notify <unité-en-échec> | --test | --help
+Usage : nixlab-notify [--test | --help]  (ou un événement JSON sur stdin)
 
-  <unité-en-échec>   envoie l'alerte Telegram d'échec de l'unité systemd
-                     (anti-spam par cooldown persistant)
-  --test             envoie un message de test sans lire ni modifier l'état
-  --help, -h         affiche cette aide
+  (sans argument)  lit un événement JSON sur stdin (socket systemd) et envoie
+                   le message Telegram correspondant ; imprime « OK » sur
+                   stdout en cas de succès, « ERR » sinon
+  --test           envoie un message de test
+  --help, -h       affiche cette aide
 USAGE
 }
 
 _notify_require_tools() {
   local tool
-  for tool in awk chmod curl cut date dirname jq mkdir mktemp mv stat tr; do
+  for tool in cat cut date head jq mktemp rm stat tr; do
     require_cmd "$tool"
   done
 }
@@ -102,83 +103,6 @@ _notify_load_config() {
     || die "TELEGRAM_CHAT_ID invalide dans $env_file (identifiant numérique attendu)"
 }
 
-_notify_lock_acquire() {
-  local file="$_NIXLAB_NOTIFY_LOCK_FILE" dir rc=0
-  case "$_NIXLAB_NOTIFY_LOCK_WAIT" in
-    ''|*[!0-9]*) die "durée d'attente du verrou de notification invalide : « $_NIXLAB_NOTIFY_LOCK_WAIT »" ;;
-  esac
-  require_cmd flock
-  dir="$(dirname "$file")"
-  mkdir -p -- "$dir" || die "impossible de créer le dossier du verrou de notification : $dir"
-  if [ ! -e "$file" ]; then
-    (umask 022; : > "$file") || die "impossible de créer le verrou de notification : $file"
-    chmod 0644 "$file" || die "impossible de régler les permissions du verrou de notification : $file"
-  fi
-  [ -r "$file" ] || die "verrou de notification illisible : $file"
-  exec {_NOTIFY_LOCK_FD}<"$file" || die "impossible d'ouvrir le verrou de notification : $file"
-  flock -w "$_NIXLAB_NOTIFY_LOCK_WAIT" -E 75 "$_NOTIFY_LOCK_FD" || rc=$?
-  if [ "$rc" -ne 0 ]; then
-    exec {_NOTIFY_LOCK_FD}<&-
-    _NOTIFY_LOCK_FD=""
-    _NOTIFY_LOCK_HELD=0
-    if [ "$rc" -eq 75 ]; then
-      return 1
-    fi
-    die "échec du verrouillage de notification $file (flock code $rc)"
-  fi
-  _NOTIFY_LOCK_HELD=1
-  return 0
-}
-
-_notify_lock_release() {
-  if [ "${_NOTIFY_LOCK_HELD:-0}" -eq 1 ]; then
-    exec {_NOTIFY_LOCK_FD}<&-
-    _NOTIFY_LOCK_FD=""
-    _NOTIFY_LOCK_HELD=0
-  fi
-}
-
-_notify_hostname() {
-  local host
-  host="$(hostname 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9_.-' || true)"
-  printf '%s' "${host:-hote}"
-}
-
-_notify_systemd_field() { # _notify_systemd_field <unité> <propriété>
-  local value
-  value="$(systemctl show -p "$2" --value "$1" 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9_.-' || true)"
-  printf '%s' "$value"
-}
-
-_notify_state_key() { # _notify_state_key <unité>
-  printf 'LAST_SENT_%s' "$(printf '%s' "$1" | tr -c 'A-Za-z0-9' '_' | tr '[:lower:]' '[:upper:]')"
-}
-
-_notify_last_sent() { # _notify_last_sent <clé>
-  local key="$1" value="0"
-  if [ -r "$_NIXLAB_NOTIFY_STATE_FILE" ]; then
-    value="$(awk -F= -v k="$key" '$1 == k { print $2; exit }' "$_NIXLAB_NOTIFY_STATE_FILE" || true)"
-  fi
-  case "$value" in
-    ''|*[!0-9]*) value=0 ;;
-  esac
-  printf '%s' "$value"
-}
-
-_notify_record_sent() { # _notify_record_sent <clé> <epoch>
-  local key="$1" now="$2" file="$_NIXLAB_NOTIFY_STATE_FILE" tmp
-  mkdir -p -- "$(dirname "$file")" || die "impossible de créer le dossier d'état de notification : $(dirname "$file")"
-  tmp="$(mktemp "${file}.tmp.XXXXXX")" || die "impossible de créer le fichier temporaire d'état de notification"
-  chmod 0600 "$tmp" || { rm -f "$tmp"; die "impossible de régler les permissions de l'état de notification"; }
-  {
-    if [ -f "$file" ]; then
-      awk -F= -v k="$key" '$1 != k' "$file" || { rm -f "$tmp"; die "impossible de lire le fichier d'état de notification : $file"; }
-    fi
-    printf '%s=%s\n' "$key" "$now"
-  } > "$tmp" || { rm -f "$tmp"; die "impossible d'écrire l'état de notification"; }
-  mv -f -- "$tmp" "$file" || { rm -f "$tmp"; die "impossible d'actualiser l'état de notification"; }
-}
-
 _notify_html_escape() { # _notify_html_escape <texte>
   local text="$1"
   # \& neutralise la substitution du motif par patsub_replacement (bash ≥ 5.2).
@@ -204,6 +128,7 @@ _notify_unit_label() { # _notify_unit_label <unité> → libellé HTML lisible
     nixlab-vault-snapshot.timer) printf '⏰ <b>Minuterie · snapshot local</b>' ;;
     nixlab-vault-export.timer) printf '⏰ <b>Minuterie · export hors site</b>' ;;
     nixlab-schedule-watchdog.timer) printf '⏰ <b>Minuterie · surveillance des tâches</b>' ;;
+    nixlab-event-relay.service) printf '📡 <b>Journal · relais d’événements</b>' ;;
     nixlab-*-simulation.service) printf '🧪 <b>Simulation d’alerte</b>' ;;
     *) printf '🔔 <b>Unité systemd</b>' ;;
   esac
@@ -230,51 +155,6 @@ _notify_result_label() { # _notify_result_label <result> <statut> <unité>
     core-dump) printf '💥 Crash (core dump)' ;;
     *) printf '❌ Échec (%s)' "${result:-inconnu}" ;;
   esac
-}
-
-# Unité déclencheuse (minuterie) d'un service en échec, si elle est connue.
-_notify_trigger_unit() { # _notify_trigger_unit <unité>
-  local raw token
-  raw="$(systemctl show -p TriggeredBy --value "$1" 2>/dev/null || true)"
-  for token in $raw; do
-    if [[ "$token" =~ ^[A-Za-z0-9][A-Za-z0-9_.@:-]*$ ]] && [ "${#token}" -le 200 ]; then
-      printf '%s' "$token"
-      return 0
-    fi
-  done
-  return 0
-}
-
-# Extrait au plus deux lignes d'erreur/avertissement émises par nos propres
-# scripts ([health]/[backup]/[watchdog]) pour l'invocation en échec. Aucun
-# journal brut n'est envoyé, et l'absence d'accès au journal est silencieuse.
-_notify_journal_detail() { # _notify_journal_detail <unité>
-  local unit="$1" inv journal
-  command -v journalctl >/dev/null 2>&1 || return 0
-  inv="$(_notify_systemd_field "$unit" InvocationID)"
-  if [ -n "$inv" ]; then
-    journal="$(journalctl -u "$unit" "_SYSTEMD_INVOCATION_ID=$inv" -n 80 --no-pager -o cat 2>/dev/null || true)"
-  else
-    journal="$(journalctl -u "$unit" -n 80 --no-pager -o cat 2>/dev/null || true)"
-  fi
-  [ -n "$journal" ] || return 0
-  printf '%s\n' "$journal" | awk '
-    /ERREUR : |AVERTISSEMENT : / {
-      line=$0
-      sub(/^\[[a-z]+\] /, "", line)
-      sub(/^(ERREUR|AVERTISSEMENT) : /, "", line)
-      # Lignes recapitulatives : ne garder que les causes.
-      if (line ~ /^surveillance des tâches planifiées : [0-9]+ anomalie/ || line ~ /^santé dégradée : [0-9]+ avertissement/) next
-      if (line == "" || line in seen) next
-      seen[line]=1
-      lines[++n]=line
-    }
-    END { start=(n>2?n-1:1); for(i=start;i<=n;i++) print lines[i] }
-  ' | while IFS= read -r line; do
-    [ -n "$line" ] || continue
-    [ "${#line}" -le 220 ] || line="${line:0:219}…"
-    printf '%s\n' "$line"
-  done
 }
 
 _notify_send_telegram() { # _notify_send_telegram <message>
@@ -317,69 +197,23 @@ _notify_send_telegram() { # _notify_send_telegram <message>
   return 1
 }
 
-nixlab_notify_main() {
-  local mode="${1:-}" unit="" host message state_key now_epoch last elapsed result status
-  local host_html unit_html unit_label result_label detail detail_line icon title trigger trigger_html
-
-  if [ "$#" -eq 0 ]; then
-    usage >&2
-    return 2
-  fi
-  case "$mode" in
-    -h|--help|help)
-      usage
-      return 0
-      ;;
-  esac
-  if [ "$#" -ne 1 ]; then
-    usage >&2
-    return 2
-  fi
-  case "${NOTIFY_COOLDOWN_SECONDS:-}" in
-    ''|*[!0-9]*) die "NOTIFY_COOLDOWN_SECONDS invalide : « ${NOTIFY_COOLDOWN_SECONDS:-} »" ;;
-  esac
-
-  _notify_require_tools
-  _notify_load_config
-  host="$(_notify_hostname)"
-  host_html="$(_notify_html_escape "$host")"
-
-  if [ "$mode" = "--test" ]; then
-    message="$(printf '✅ <b>NixLab · test Telegram</b>\n\n👋 Les notifications d’alerte de <b>%s</b> sont opérationnelles.\n\n🕒 %s' \
-      "$host_html" "$(date '+%d/%m/%Y à %H:%M:%S %Z')")"
-    if ! _notify_send_telegram "$message"; then
-      return 1
-    fi
-    log "message de test Telegram envoyé ($host)"
-    return 0
-  fi
-
-  unit="$mode"
+# Rend un événement unit.failed en message HTML. Les faits viennent
+# exclusivement du JSON publié dans le journal d'événements.
+_notify_render_event() { # <json> → texte du message sur stdout
+  local event="$1" host unit result status trigger
+  local host_html unit_html unit_label result_label icon title message detail_line
+  host="$(jq -r '.host // "hote"' <<< "$event")"
+  unit="$(jq -r '.source' <<< "$event")"
+  host="${host:-hote}"
+  [[ "$host" =~ ^[A-Za-z0-9_.-]{1,200}$ ]] || host="hote"
   [[ "$unit" =~ ^[A-Za-z0-9][A-Za-z0-9_.@:-]*$ ]] \
-    || die "unité invalide (nom d'unité systemd attendu)"
-  [ "${#unit}" -le 200 ] || die "unité invalide (nom trop long)"
-  require_cmd systemctl
+    || die "événement invalide (source systemd attendue)"
+  [ "${#unit}" -le 200 ] || die "événement invalide (source trop longue)"
 
-  _notify_lock_acquire || die "verrou de notification occupé après ${_NIXLAB_NOTIFY_LOCK_WAIT}s (une autre alerte est en cours)"
-  trap _notify_lock_release EXIT
-
-  state_key="$(_notify_state_key "$unit")"
-  now_epoch="$(date +%s)"
-  case "$now_epoch" in
-    ''|*[!0-9]*) _notify_lock_release; die "horodatage epoch invalide" ;;
-  esac
-  last="$(_notify_last_sent "$state_key")"
-  if [ "$last" -gt 0 ]; then
-    elapsed=$((now_epoch - last))
-    if [ "$elapsed" -ge 0 ] && [ "$elapsed" -lt "$NOTIFY_COOLDOWN_SECONDS" ]; then
-      log "alerte $unit déjà envoyée il y a ${elapsed}s (cooldown ${NOTIFY_COOLDOWN_SECONDS}s) : ignorée"
-      _notify_lock_release
-      return 0
-    fi
-  fi
-
-  result="$(_notify_systemd_field "$unit" Result)"
-  status="$(_notify_systemd_field "$unit" ExecMainStatus)"
+  result="$(jq -r '.result // ""' <<< "$event")"
+  status="$(jq -r '.exec_status // ""' <<< "$event")"
+  trigger="$(jq -r '.triggered_by // ""' <<< "$event")"
+  host_html="$(_notify_html_escape "$host")"
   unit_html="$(_notify_html_escape "$unit")"
   unit_label="$(_notify_unit_label "$unit")"
   result_label="$(_notify_result_label "${result:-inconnu}" "${status:-}" "$unit")"
@@ -391,32 +225,71 @@ nixlab_notify_main() {
   fi
   message="$(printf '%s <b>NixLab · %s</b> · %s\n\n%s\n%s · <code>%s</code>' \
     "$icon" "$title" "$host_html" "$unit_label" "$result_label" "$unit_html")"
-  message+=$'\n'
-  trigger="$(_notify_trigger_unit "$unit")"
-  if [ -n "$trigger" ]; then
-    trigger_html="$(_notify_html_escape "$trigger")"
-    message+="$(printf '⏰ Planification : <code>%s</code>' "$trigger_html")"$'\n'
+  if [[ "$trigger" =~ ^[A-Za-z0-9][A-Za-z0-9_.@:-]{0,199}$ ]]; then
+    message+=$'\n'"$(printf '⏰ Planification : <code>%s</code>' "$(_notify_html_escape "$trigger")")"
   fi
   if [[ "$unit" == *.timer ]]; then
-    message+=$'\n💡 <b>Minuterie en échec : les exécutions planifiées peuvent ne plus être déclenchées.</b>\n'
+    message+=$'\n\n💡 <b>Minuterie en échec : les exécutions planifiées peuvent ne plus être déclenchées.</b>'
   fi
-  detail="$(_notify_journal_detail "$unit")"
-  if [ -n "$detail" ]; then
-    message+=$'\n📝 <b>Détail</b>\n'
-    while IFS= read -r detail_line; do
-      [ -n "$detail_line" ] || continue
-      message+="• $(_notify_html_escape "$detail_line")"$'\n'
-    done <<< "$detail"
+  detail_line="$(jq -r '(.causes // []) | map(select(type == "string" and length > 0)) | .[:2] | .[]' <<< "$event")"
+  if [ -n "$detail_line" ]; then
+    message+=$'\n\n📝 <b>Détail</b>'
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      message+=$'\n'"$(printf '• %s' "$(_notify_html_escape "$line")")"
+    done <<< "$detail_line"
   fi
-  message+="$(printf '\n🕒 %s\n🔎 <code>journalctl -u %s -n 30</code>' \
+  message+=$'\n\n'"$(printf '🕒 %s\n🔎 <code>journalctl -u %s -n 30</code>' \
     "$(date '+%d/%m/%Y à %H:%M:%S %Z')" "$unit_html")"
+  printf '%s' "$message"
+}
 
-  if ! _notify_send_telegram "$message"; then
-    _notify_lock_release
+nixlab_notify_main() {
+  local mode="" event="" message host
+  if [ "$#" -gt 1 ]; then
+    usage >&2
+    return 2
+  fi
+  mode="${1:-}"
+  case "$mode" in
+    -h|--help|help) usage; return 0 ;;
+    --test) ;;
+    "") ;;
+    *) usage >&2; die "argument inconnu : $mode" ;;
+  esac
+
+  _notify_require_tools
+  _notify_load_config
+
+  if [ "$mode" = "--test" ]; then
+    host="$(cat /proc/sys/kernel/hostname 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9_.-' || true)"
+    host="${host:-hote}"
+    message="$(printf '✅ <b>NixLab · test Telegram</b>\n\n👋 Les notifications d’alerte de <b>%s</b> sont opérationnelles.\n\n🕒 %s' \
+      "$(_notify_html_escape "$host")" "$(date '+%d/%m/%Y à %H:%M:%S %Z')")"
+    if ! _notify_send_telegram "$message"; then
+      return 1
+    fi
+    log "message de test Telegram envoyé ($host)"
+    return 0
+  fi
+
+  # Mode socket : l'événement arrive sur stdin. stdout ne porte que le
+  # protocole « OK » / « ERR » lu par le relais ; les journaux vont sur stderr.
+  event="$(cat)" || die "impossible de lire l'événement sur stdin"
+  [ -n "$event" ] || die "événement vide sur stdin"
+  if ! jq -e 'type == "object" and .schema == 1 and .kind == "unit.failed"
+      and (.source | type == "string" and length > 0)' <<< "$event" >/dev/null 2>&1; then
+    log_warn "événement refusé : JSON/schema invalide ou kind non notifiable"
+    printf 'ERR\n'
     return 1
   fi
-  _notify_record_sent "$state_key" "$now_epoch"
-  log "alerte Telegram envoyée pour $unit (cooldown ${NOTIFY_COOLDOWN_SECONDS}s)"
-  _notify_lock_release
+  message="$(_notify_render_event "$event")" || { printf 'ERR\n'; return 1; }
+  if ! _notify_send_telegram "$message"; then
+    printf 'ERR\n'
+    return 1
+  fi
+  log "alerte Telegram envoyée pour $(jq -r '.source' <<< "$event")" >&2
+  printf 'OK\n'
   return 0
 }
+*** End Patch

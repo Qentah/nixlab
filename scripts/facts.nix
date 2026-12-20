@@ -41,6 +41,8 @@ builtins.concatStringsSep "" [
   (line "MAX_DEEP_AGE" n.health.deepMaxAgeSeconds)
   (line "MAX_WATCHDOG_AGE" n.health.watchdogMaxAgeSeconds)
   (line "NOTIFY_COOLDOWN_SECONDS" n.notify.cooldownSeconds)
+  (line "EVENTS_DIR" n.events.dir)
+  (line "EVENT_ARCHIVE_DAYS" n.events.archiveDays)
   (line "ADMIN_USER" n.adminUser)
   (line "VAULT_PUBLIC_URL" "https://vault.${baseDomain}:${toString n.vaultPublicPort}")
   (line "INCUS_PUBLIC_URL" "https://incus.${baseDomain}:${toString n.incusPublicPort}")

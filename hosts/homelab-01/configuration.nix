@@ -14,6 +14,7 @@ in
     ./backup.nix
     ./health.nix
     ./watchdog.nix
+    ./events.nix
     ./notify.nix
     ./tailscale.nix
   ];
