@@ -51,6 +51,11 @@ if [[ "$url" == *"/getUpdates"* ]]; then
   fi
   exit 0
 fi
+if [[ "$url" == *"/sendChatAction"* ]]; then
+  printf 'sendChatAction %s\n' "$(jq -r '.action' "$body")" >> "${FAKE_TG_LOG:?}"
+  printf '{"ok":true,"result":true}' > "$out"
+  exit 0
+fi
 if [[ "$url" == *"/sendMessage"* ]]; then
   n="$(find "${FAKE_TG_SENT:?}" -maxdepth 1 -name 'msg.*.json' | wc -l | tr -d ' ')"
   cp "$body" "$FAKE_TG_SENT/msg.$(printf '%03d' "$((n + 1))").json"
@@ -172,6 +177,8 @@ run_assistant "run-nominal"
 grep -q "Alerte générée" "$WORK/sent/msg.003.json" || fail "alerte avertissement absente"
 grep -q "Alerte générée" "$WORK/sent/msg.004.json" || fail "alerte erreur absente"
 grep -q 'message ignoré autre chat' "$FAKE_TG_LOG" && fail "message d'un autre chat traité"
+[ "$(grep -c 'sendChatAction typing' "$FAKE_TG_LOG")" -ge 4 ] \
+  || fail "indicateur « en train d'écrire » (sendChatAction typing) absent avant les réponses/alertes"
 [ "$(cat "$WORK/home/state/telegram-offset")" -eq 103 ] || fail "offset Telegram non avancé à 103"
 [ "$(dsh_calls)" -eq 4 ] || fail "4 appels DSH attendus (2 messages + 2 alertes), reçu $(dsh_calls)"
 grep -q 'Quel est l état du lab' "$WORK/dsh/prompt.001" || fail "prompt utilisateur non transmis à DSH"

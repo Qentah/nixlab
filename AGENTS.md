@@ -406,6 +406,10 @@ Poste opérateur (Windows)
       `/var/lib/nixlab-assistant/state/telegram-offset` ; un message = un appel
       `dsh --profile headless --json --approval-policy never` avec reprise de
       session (`state/session-id`, workspace fixe `/var/lib/nixlab-assistant/workspace`).
+      Pendant la génération, l'assistant envoie `sendChatAction` `typing`
+      (immédiatement puis toutes les 4 s, `NIXLAB_ASSISTANT_TYPING_INTERVAL`),
+      pour les réponses comme pour les alertes d'événements ; l'indicateur
+      s'arrête quand la réponse finale est envoyée.
       Réponse finale découpée ≤ 3 500 unités UTF-16 et envoyée via `sendMessage`.
       Échec DSH → réponse d'erreur à l'utilisateur, détail seulement dans le
       journal.

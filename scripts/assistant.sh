@@ -48,8 +48,10 @@ _DSH_TIMEOUT="${NIXLAB_ASSISTANT_DSH_TIMEOUT:-240}"
 _TG_BASE="https://api.telegram.org"
 _MAX_LOOPS="${NIXLAB_ASSISTANT_MAX_LOOPS:-0}"
 _LOOP_SLEEP="${NIXLAB_ASSISTANT_LOOP_SLEEP:-0.2}"
+_TYPING_INTERVAL="${NIXLAB_ASSISTANT_TYPING_INTERVAL:-4}"
 _MAX_EVENT_ATTEMPTS=3
 _LAST_REPLY_FILE=""
+_TYPING_PID=""
 
 usage() {
   cat <<'USAGE'
@@ -67,11 +69,12 @@ _assistant_require_tools() {
     require_cmd "$tool"
   done
   local var
-  for var in _COOLDOWN _TG_POLL_TIMEOUT _DSH_TIMEOUT _MAX_LOOPS; do
+  for var in _COOLDOWN _TG_POLL_TIMEOUT _DSH_TIMEOUT _MAX_LOOPS _TYPING_INTERVAL; do
     case "${!var}" in ''|*[!0-9]*) die "valeur numérique invalide pour ${var#_}" ;; esac
   done
   [ "$_TG_POLL_TIMEOUT" -ge 0 ] || die "NIXLAB_ASSISTANT_POLL_TIMEOUT doit être positif ou nul"
   [ "$_DSH_TIMEOUT" -gt 0 ] || die "NIXLAB_ASSISTANT_DSH_TIMEOUT doit être strictement positif"
+  [ "$_TYPING_INTERVAL" -ge 1 ] || die "NIXLAB_ASSISTANT_TYPING_INTERVAL doit être au moins 1"
 }
 
 _assistant_validate_env() {
@@ -267,6 +270,47 @@ PY
   return "$rc"
 }
 
+# Indicateur « en train d'écrire » Telegram : sendChatAction typing dure ~5 s
+# côté Telegram ; on l'envoie une fois immédiatement puis toutes les
+# _TYPING_INTERVAL secondes (4 s par défaut) jusqu'à la réponse finale.
+# Les échecs de typing sont silencieux : ils ne doivent jamais bloquer la
+# réponse ni polluer le journal.
+_tg_send_typing_once() {
+  local cfg body resp rc=0
+  cfg="$(mktemp "$_STATE_DIR/tmp/tg-typecfg.XXXXXX")" || return 0
+  body="$(mktemp "$_STATE_DIR/tmp/tg-typebody.XXXXXX")" || { rm -f -- "$cfg"; return 0; }
+  resp="$(mktemp "$_STATE_DIR/tmp/tg-typeresp.XXXXXX")" || { rm -f -- "$cfg" "$body"; return 0; }
+  chmod 0600 -- "$cfg" "$body" 2>/dev/null || true
+  printf 'url = "%s/bot%s/sendChatAction"\n' "$_TG_BASE" "$TELEGRAM_BOT_TOKEN" > "$cfg"
+  jq -n --argjson chat "$TELEGRAM_CHAT_ID" '{chat_id: $chat, action: "typing"}' > "$body"
+  curl -sS --max-time 10 --config "$cfg" -H 'Content-Type: application/json' \
+    --data-binary "@$body" -o "$resp" >/dev/null 2>&1 || true
+  rm -f -- "$cfg" "$body" "$resp"
+  return 0
+}
+
+_typing_stop() {
+  if [ -n "${_TYPING_PID:-}" ]; then
+    kill "$_TYPING_PID" 2>/dev/null || true
+    wait "$_TYPING_PID" 2>/dev/null || true
+    _TYPING_PID=""
+  fi
+}
+
+_typing_start() {
+  _typing_stop
+  # Premier envoi synchrone : l'indicateur est visible même pour une réponse
+  # très rapide (le test avec doublure DSH le vérifie).
+  _tg_send_typing_once || true
+  (
+    while :; do
+      sleep "$_TYPING_INTERVAL"
+      _tg_send_typing_once || true
+    done
+  ) &
+  _TYPING_PID=$!
+}
+
 _reply_error() {
   local tmp
   tmp="$(mktemp "$_STATE_DIR/tmp/err-reply.XXXXXX")"
@@ -303,11 +347,14 @@ _process_updates() {
     log "message Telegram reçu (update $update_id, ${#text} caractères)"
     prompt="$(mktemp "$_STATE_DIR/tmp/user-prompt.XXXXXX")"
     printf '%s\n' "$text" > "$prompt"
+    _typing_start
     if _dsh_call "$prompt"; then
+      _typing_stop
       _tg_send_file "$_LAST_REPLY_FILE" || true
       rm -f -- "$_LAST_REPLY_FILE"
       _LAST_REPLY_FILE=""
     else
+      _typing_stop
       _reply_error
     fi
     rm -f -- "$prompt"
@@ -400,7 +447,13 @@ _scan_events() {
     prompt="$(mktemp "$_STATE_DIR/tmp/event-prompt.XXXXXX")"
     _build_event_prompt "$file" "$prompt"
     rc=0
-    if _dsh_call "$prompt" && _tg_send_file "$_LAST_REPLY_FILE"; then
+    _typing_start
+    if _dsh_call "$prompt"; then
+      _typing_stop
+    else
+      _typing_stop
+    fi
+    if [ -n "$_LAST_REPLY_FILE" ] && _tg_send_file "$_LAST_REPLY_FILE"; then
       _state_write "$_COOLDOWN_DIR/$key" "$(date +%s)"
       rm -f -- "$_ATTEMPTS_DIR/$id"
       _advance_cursor "$id"
@@ -437,6 +490,7 @@ nixlab_assistant_main() {
   _COOLDOWN_DIR="$_STATE_DIR/cooldowns"
   _ATTEMPTS_DIR="$_STATE_DIR/event-attempts"
   _init_event_cursor
+  trap '_typing_stop' EXIT
 
   log "assistant démarré : DSH ${_DSH_VERSION}, modèle beam-contributor (OpenCode Go), archive ${_ARCHIVE}, cooldown ${_COOLDOWN}s"
   local loops=0
