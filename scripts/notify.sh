@@ -263,6 +263,8 @@ _notify_journal_detail() { # _notify_journal_detail <unité>
       line=$0
       sub(/^\[[a-z]+\] /, "", line)
       sub(/^(ERREUR|AVERTISSEMENT) : /, "", line)
+      # Lignes recapitulatives : ne garder que les causes.
+      if (line ~ /^surveillance des tâches planifiées : [0-9]+ anomalie/ || line ~ /^santé dégradée : [0-9]+ avertissement/) next
       if (line == "" || line in seen) next
       seen[line]=1
       lines[++n]=line
