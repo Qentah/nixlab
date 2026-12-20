@@ -1,24 +1,20 @@
-# Identifiants et paramètres de connexion SSH locaux (ne jamais committer)
+# Paramètres SSH locaux : tout .ssh/ est ignoré par Git, sauf le gabarit.
 # Voir AGENTS.md, § 10 « Parcours opérateur ».
-.ssh/*
+.ssh/**
 !.ssh/connections.conf.example
+
+# Secrets locaux : tout secrets/ est ignoré par Git, sauf les gabarits
+# *.example listés ci-dessous. Aucun secret réel (clé, jeton, mot de passe)
+# ne doit jamais être commité.
+secrets/**
+!secrets/backup.conf.example
+!secrets/caddy.env.example
+!secrets/opencode-go.key.example
+!secrets/tailscale.authkey.example
+!secrets/telegram.env.example
 
 # Liens de build Nix (résultats locaux des constructions de flakes)
 result
-
-# Artefacts secrets locaux, y compris les anciens fichiers chiffrés.
-secrets/*.age
-secrets/*.age.*
-
-# Secrets en clair pour Caddy (token Infomaniak, etc.) : jamais commités.
-# Gabarit suivi : secrets/caddy.env.example
-secrets/*.env
-secrets/*.token
-secrets/*.conf
-
-# Clé d'authentification Tailscale : le fichier réel est ignoré, le gabarit
-# suivi secrets/tailscale.authkey.example ne correspond pas à ce motif.
-secrets/*.authkey
 
 # Cache de construction d'images Incus
 .cache/
