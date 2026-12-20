@@ -426,6 +426,10 @@ Poste opérateur (Windows)
       https://opencode.ai/inference/go/openai/v1`), modèle
       **`beam-contributor`**, configuration livrée par
       `etc/nixlab/assistant/cordis.patch.yml` (copiée dans `DSH_HOME`).
+      **Thinking effort désactivé** : le modèle est déclaré sans raisonnement
+      (`reasoningEfforts: false`, sans `reasoning` de route) ; DSH n'émet aucun
+      jeton de réflexion et répond plus vite (vérifié : 0 événement `thinking`,
+      ~3 s au lieu de ~7 s pour un « PONG »).
       Le binaire **Node officiel 24.22.3** (`node-official.nix`, patché pour
       NixOS) est requis : l'addon natif `node-addon-require-builtin` de DSH
       échoue avec les builds Node de nixpkgs. DSH est installé par `npm` dans

@@ -486,6 +486,12 @@ step_configs() {
     local assistant_ip
     assistant_ip="$(require_instance_ip "$ASSISTANT_INSTANCE")"
     deploy_one assistant-01 "$ASSISTANT_INSTANCE" "$assistant_ip"
+    # Redémarre explicitement le service : les modèles DSH et les instructions
+    # (/etc/nixlab/assistant/) sont relus au démarrage, même si l'unité
+    # systemd elle-même n'a pas changé.
+    incus exec "$ASSISTANT_INSTANCE" -- systemctl restart nixlab-assistant.service \
+      || die "redémarrage de nixlab-assistant.service échoué après déploiement"
+    log "assistant redémarré (modèles et instructions DSH rechargés)"
   else
     log_warn "instance $ASSISTANT_INSTANCE absente : assistant non déployé (exécuter deploy.sh instances)"
   fi

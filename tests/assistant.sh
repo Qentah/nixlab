@@ -220,6 +220,8 @@ echo "=== 5. modèles DSH installés dans DSH_HOME ==="
 grep -q 'id: beam-contributor' "$DSH_HOME/cordis.patch.yml" || fail "modèle beam-contributor absent de la configuration DSH"
 grep -q 'provider: opencode-go' "$DSH_HOME/cordis.patch.yml" || fail "provider opencode-go absent"
 grep -q 'apiKeyEnv: OPENCODE_GO_API_KEY' "$DSH_HOME/cordis.patch.yml" || fail "référence de clé absente"
+grep -q 'reasoningEfforts: false' "$DSH_HOME/cordis.patch.yml" || fail "thinking effort non désactivé (reasoningEfforts: false attendu)"
+grep -q 'reasoning: high' "$DSH_HOME/cordis.patch.yml" && fail "reasoning: high ne doit plus être configuré"
 grep -q 'OPENCODE_GO_API_KEY\|TELEGRAM_BOT_TOKEN\|oc_sk_' "$DSH_HOME/AGENTS.md" && fail "le rôle ne doit pas contenir de nom de secret"
 grep -q 'Assistant NixLab' "$DSH_HOME/AGENTS.md" || fail "instructions de rôle absentes"
 [ "$(grep -c 'TESTTOKENSECRET\|oc_sk_test_secret' "$WORK/telegram.log" "$DSH_HOME/cordis.patch.yml" 2>/dev/null | awk -F: '{s+=$2} END{print s+0}')" -eq 0 ] \

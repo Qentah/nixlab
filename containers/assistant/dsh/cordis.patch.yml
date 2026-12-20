@@ -9,7 +9,6 @@
         provider: opencode-go
         api: openai-completions
         baseURL: https://opencode.ai/inference/go/openai/v1
-        reasoning: high
         models:
           - id: beam-contributor
             name: Beam Contributor
@@ -17,6 +16,10 @@
             maxTokens: 131072
             input:
               - text
+            # Thinking effort désactivé : modèle déclaré sans raisonnement,
+            # aucun effort n'est sélectionné ni envoyé (pas de jetons de
+            # réflexion, réponses plus rapides et moins coûteuses).
+            reasoningEfforts: false
         apiKeyEnv: OPENCODE_GO_API_KEY
 - id: agent-default-model
   name: "@deepseek-ai/dsh-agent-default-model"
