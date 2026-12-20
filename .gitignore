@@ -28,3 +28,6 @@ docs/
 # Worktrees locaux et artefacts de planification (jamais commités)
 .worktrees/
 .superpowers/
+
+.githooks/
+.github/
