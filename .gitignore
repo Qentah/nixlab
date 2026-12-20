@@ -1,29 +1,7 @@
-# Paramètres SSH locaux : tout .ssh/ est ignoré par Git, sauf le gabarit.
-.ssh/**
-!.ssh/connections.conf.example
-
-# Secrets locaux : tout secrets/ est ignoré par Git, sauf les gabarits *.example.
-# Aucun secret réel (clé, jeton, mot de passe) ne doit jamais être commité.
+# Ignore secrets folder except for example files
 secrets/**
 !secrets/**/
 !secrets/**/*.example
 
-# Liens de build Nix (résultats locaux des constructions de flakes)
-result
-
-# Cache de construction d'images Incus
-.cache/
-
-# Local docs
-docs/
-
-# État local de l'outil (sessions, rollback)
+# Ignore .dsh folder
 .dsh/
-
-# Worktrees locaux et artefacts de planification (jamais commités)
-.worktrees/
-.superpowers/
-
-# Hook Git et workflow CI locaux (non versionnés)
-.githooks/
-.github/
