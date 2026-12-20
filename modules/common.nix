@@ -126,8 +126,9 @@ in
     # Sauvegardes de Vaultwarden : snapshots froids horaires locaux (Btrfs COW)
     # et exports complets quotidiens chiffrés vers les cibles distantes déclarées
     # hors dépôt dans /etc/nixlab/backup.conf (fichier unique : blocs INI [nom]
-    # = remote rclone + path + day ; cibles kDrive Infomaniak : fichier stable
-    # versionné par le serveur, sans purge). Voir hosts/homelab-01/backup.nix et scripts/backup.sh.
+    # = remote rclone + path + day facultatif (1 par défaut) ; cibles kDrive
+    # Infomaniak : fichier stable versionné par le serveur, sans purge.
+    # Voir hosts/homelab-01/backup.nix et scripts/backup.sh.
     backup = {
       snapshotPrefix = lib.mkOption {
         type = lib.types.str;

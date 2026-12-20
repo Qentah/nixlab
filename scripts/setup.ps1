@@ -68,8 +68,8 @@ try {
     }
 
     # Sauvegarde hors site : fichier unique optionnel (blocs INI [nom] : remote
-    # rclone + path = sous-chemin + day = rétention). pass reste en clair ici et
-    # sera obscurci par rclone lors de deploy.sh host.
+    # rclone + path = sous-chemin + day = rétention facultative, 1 par défaut).
+    # pass reste en clair ici et sera obscurci par rclone lors de deploy.sh host.
     $backupFiles = @()
     if (Test-Path -LiteralPath $backupConfPath -PathType Leaf) {
         if ((Get-Item -LiteralPath $backupConfPath).Length -eq 0) {
@@ -93,7 +93,7 @@ try {
                 if ($blocks.Contains($stateName)) {
                     throw "secrets\backup.conf : bloc en double ou collision de clé d'état : « $name »."
                 }
-                $current = @{ Name = $name; Path = $null; Day = $null; Type = $null }
+                $current = @{ Name = $name; Path = $null; Day = '1'; Type = $null }
                 $blocks[$stateName] = $current
                 continue
             }
@@ -111,7 +111,7 @@ try {
             }
         }
         if ($blocks.Count -eq 0) {
-            throw "secrets\backup.conf ne déclare aucune cible active (au moins un bloc [nom] non commenté avec path et day)."
+            throw "secrets\backup.conf ne déclare aucune cible active (au moins un bloc [nom] non commenté avec path et type ; day facultatif, 1 par défaut)."
         }
         foreach ($block in $blocks.Values) {
             if (-not $block.Path) { throw "secrets\backup.conf : bloc [$($block.Name)] sans clé path." }

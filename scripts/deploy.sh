@@ -174,7 +174,7 @@ step_host() {
 
   # Configuration de sauvegarde hors site (optionnelle tant que non fournie) :
   # fichier source ~/.config/nixlab/backup.conf (blocs [nom] : rclone + path +
-  # day, pass en clair) → /etc/nixlab/backup.conf avec les valeurs `pass`
+  # day facultatif (1 par défaut), pass en clair) → /etc/nixlab/backup.conf avec les valeurs `pass`
   # obscurcies par rclone (0640 root:wheel, lisible par admin/wheel pour verify).
   # Les unités nixlab-vault-export échouent tant que ce fichier manque.
   if [ -s "$HOME/.config/nixlab/backup.conf" ]; then

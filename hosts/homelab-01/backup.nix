@@ -3,7 +3,8 @@
 #   service redémarré) — rétention cf. nixlab.backup.localKeep (168 = 7 j × 24 h) ;
 # - export complet quotidien chiffré (age) du dernier snapshot vers les blocs
 #   [nom] actifs de /etc/nixlab/backup.conf (fichier unique INI : réglages
-#   rclone + path = sous-chemin + day = rétention ; lignes/blocs commentés
+#   rclone + path = sous-chemin + day = rétention facultative (1 par défaut) ;
+#   lignes/blocs commentés
 #   ignorés ; pass obscurci au déploiement ; ajout/suppression/modification
 #   libres). Cibles kDrive Infomaniak (type = kdrive ou URL WebDAV
 #   *.connect.kdrive.infomaniak.com) : fichier stable -latest versionné par le

@@ -77,7 +77,8 @@ if git diff --cached --name-only --diff-filter=ACM | grep -Fxq 'secrets/backup.c
       if (seen[state]++) exit 21
       active++
       current=name
-      path[current]=type[current]=day[current]=0
+      path[current]=type[current]=0
+      day[current]=1 # facultatif, 1 par défaut
       next
     }
     {
@@ -100,11 +101,11 @@ if git diff --cached --name-only --diff-filter=ACM | grep -Fxq 'secrets/backup.c
     END {
       if (active < 1) exit 25
       for (name in path) {
-        if (!path[name] || !type[name] || !day[name]) exit 26
+        if (!path[name] || !type[name]) exit 26
       }
     }
   ' "$tmp_file"; then
-    printf 'pre-commit: ERREUR — secrets/backup.conf.example : structure INI invalide (bloc, path, type ou day).\n' >&2
+    printf 'pre-commit: ERREUR — secrets/backup.conf.example : structure INI invalide (bloc, path ou type ; day facultatif, 1 par défaut).\n' >&2
     exit 1
   fi
 fi
@@ -131,8 +132,9 @@ fi
 if [ -n "$pwsh_bin" ]; then
   while IFS= read -r path; do
     [ -n "$path" ] || continue
-    git show ":$path" > "$tmp_file"
-    if ! "$pwsh_bin" -NoProfile -Command '$tokens=$null; $errors=$null; [System.Management.Automation.Language.Parser]::ParseFile($args[0],[ref]$tokens,[ref]$errors) | Out-Null; if($errors.Count){$errors|ForEach-Object{$_.Message}; exit 1}' "$tmp_file" >/dev/null; then
+    # Lire sur stdin évite de convertir le chemin temporaire POSIX en chemin
+    # Windows quand Git Bash / WSL appelle un pwsh.exe natif.
+    if ! git show ":$path" | "$pwsh_bin" -NoProfile -Command '$source=[Console]::In.ReadToEnd(); $tokens=$null; $errors=$null; [System.Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$errors) | Out-Null; if($errors.Count){$errors|ForEach-Object{$_.Message}; exit 1}' >/dev/null; then
       printf 'pre-commit: ERREUR — syntaxe PowerShell invalide : %s\n' "$path" >&2
       exit 1
     fi

@@ -27,26 +27,22 @@ type = kdrive
 drive_id = 12345
 token = {"access_token":"test"}
 path = kdrive/vaultwarden
-day = 1
 
 [kdrive-webdav]
 type = webdav
 url = https://12345.connect.kdrive.infomaniak.com
 vendor = other
 path = kdrive-webdav/vaultwarden
-day = 1
 
 [lan]
 type = smb
 host = nas.invalid
 path = lan/vaultwarden
-day = 1
 
 [webdav]
 type = webdav
 url = https://kdrive.infomaniak.com.evil.invalid
 path = webdav/vaultwarden
-day = 1
 EOF
 printf 'age1test\n' > "$NIXLAB_AGE_RECIPIENT_FILE"
 
@@ -201,6 +197,18 @@ assert_file "$REMOTE_ROOT/kdrive/$STABLE"
 assert_absent "$REMOTE_ROOT/kdrive/$STABLE.sha256"
 if ( cmd_check_remote ) > "$TMPROOT/check-failure.out" 2>&1; then
   fail "check-remote doit signaler l'absence du nouveau checksum"
+fi
+
+# Absent = 1 par défaut, mais une valeur explicitement vide reste invalide.
+cat > "$TMPROOT/backup-invalid.conf" <<'EOF'
+[invalide]
+type = smb
+path = invalide
+day =
+EOF
+if ( _BACKUP_CONF_FILE="$TMPROOT/backup-invalid.conf"; load_backup_targets ) \
+    > "$TMPROOT/invalid-day.out" 2>&1; then
+  fail "un day explicitement vide doit être refusé"
 fi
 
 printf 'OK : backup kDrive stable, versionné côté serveur et jamais purgé.\n'

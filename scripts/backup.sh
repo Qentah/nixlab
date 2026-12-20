@@ -39,7 +39,8 @@
 #   /etc/nixlab/backup.conf (0640 root:wheel) : fichier INI unique. Chaque bloc
 #     [nom] non commenté est à la fois un remote rclone et une cible : clés
 #     rclone (type, host, user, pass obscurci, …) + path = sous-chemin du
-#     remote + day = rétention en archives complètes quotidiennes. Les lignes
+#     remote + day = rétention en archives complètes quotidiennes (facultatif,
+#     1 par défaut). Les lignes
 #     et blocs commentés (#) sont ignorés. Le fichier source déployé
 #     (~/.config/nixlab/backup.conf) contient pass en clair ; deploy.sh host
 #     l'obscurcit avec rclone avant installation.
@@ -87,8 +88,9 @@ Usage : nixlab-vault-backup <sous-commande>
   list                 liste les snapshots locaux du volume
   export-daily         archive full chiffrée du dernier snapshot vers les cibles
                        actives déclarées dans /etc/nixlab/backup.conf (blocs
-                       [nom] non commentés : config rclone + path + day, au
-                       moins un) ; kDrive réutilise le même nom sans purge
+                       [nom] non commentés : config rclone + path + day
+                       facultatif, 1 par défaut ; au moins un) ; kDrive
+                       réutilise le même nom sans purge
                        (versionning serveur) ; refuse un snapshot plus vieux
                        que MAX_SNAPSHOT_AGE
   check-remote         vérifie que la dernière archive enregistrée par cible et sa
@@ -108,7 +110,8 @@ Nix) : POOL, VOLUME_NAME, VAULT_INSTANCE, VAULT_IP, VAULTWARDEN_PORT,
 SNAPSHOT_PREFIX, FULL_PREFIX, LOCAL_KEEP, MAX_SNAPSHOT_AGE, MAX_ARCHIVE_AGE.
 Hors site : /etc/nixlab/backup.conf (blocs INI [nom] non commentés : réglages
 rclone + path = sous-chemin du remote + day = rétention en archives
-quotidiennes ; lignes commentées ignorées ; au moins un bloc actif ; ajout/
+quotidiennes (facultatif, 1 par défaut) ; lignes commentées ignorées ; au
+moins un bloc actif ; ajout/
 suppression/modification libres hors dépôt).
 Destinataire de chiffrement : /etc/nixlab/age-recipient.pub (fichier de
 destinataires age : clé PUBLIQUE SSH de l'opérateur ou clé age1…, copié par
@@ -168,7 +171,7 @@ _register_backup_target() { # <nom> <path> <day> <type> <url>
 # Les lignes commentées (#) sont ignorées. Remplit les tableaux _BACKUP_TARGET_*.
 load_backup_targets() {
   local file="$_BACKUP_CONF_FILE"
-  local line current="" path="" day="" type="" url="" key value next_name
+  local line current="" path="" day="" day_set=0 type="" url="" key value next_name
   [ -r "$file" ] \
     || die "fichier de sauvegarde illisible ou absent : $file (cf. secrets/backup.conf.example)"
   _BACKUP_TARGET_NAMES=()
@@ -184,11 +187,13 @@ load_backup_targets() {
     if [[ "$line" =~ ^\[([^]]+)\]$ ]]; then
       next_name="${BASH_REMATCH[1]}"
       if [ -n "$current" ]; then
+        [ "$day_set" -eq 1 ] || day=1
         _register_backup_target "$current" "$path" "$day" "$type" "$url"
       fi
       current="$next_name"
       path=""
       day=""
+      day_set=0
       type=""
       url=""
       continue
@@ -200,17 +205,18 @@ load_backup_targets() {
     value="${BASH_REMATCH[2]}"
     case "$key" in
       path) path="$value" ;;
-      day) day="$value" ;;
+      day) day="$value"; day_set=1 ;;
       type) type="$value" ;;
       url) url="$value" ;;
     esac
   done < "$file"
 
   if [ -n "$current" ]; then
+    [ "$day_set" -eq 1 ] || day=1
     _register_backup_target "$current" "$path" "$day" "$type" "$url"
   fi
   [ "${#_BACKUP_TARGET_NAMES[@]}" -gt 0 ] \
-    || die "aucune cible active déclarée dans $file (au moins un bloc [nom] non commenté avec path et day)"
+    || die "aucune cible active déclarée dans $file (au moins un bloc [nom] non commenté avec path et day facultatif, 1 par défaut)"
 }
 
 # Exécute rclone avec la configuration extraite du fichier fusionné : les blocs
