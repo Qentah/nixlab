@@ -180,7 +180,7 @@ grep -q '"source": "nixlab-health.service"' "$WORK/dsh/prompt.003" \
   || fail "événement d'avertissement absent du prompt DSH"
 grep -q '"source": "nixlab-vault-export.service"' "$WORK/dsh/prompt.004" \
   || fail "événement d'erreur absent du prompt DSH"
-grep -q '20261220T000100Z-nixlab-health.service-bbbb' "$WORK/home/state/event-cursor" \
+grep -q '20261220T000300Z-nixlab-vault-export.service-dddd' "$WORK/home/state/event-cursor" \
   || fail "curseur non avancé après événements"
 grep -q -- '--session-id session-test-0001' "$WORK/dsh/args.log" || fail "session DSH non reprise sur les appels suivants"
 pass "messages filtrés par chat, session DSH reprise, seuls unit.failed notifiés (health.ok silencieux)"
