@@ -33,7 +33,9 @@ let
     python3
     util-linux
     procps
-    nodejs_22
+    # DSH 0.3.0-rc.4 exige Node ^24.22.3 || >=26.13.1 (addon natif lié aux
+    # offsets V8) : Node 24.22.3 correspond exactement au moteur déclaré.
+    nodejs_24
     gcc
     gnumake
     pkg-config

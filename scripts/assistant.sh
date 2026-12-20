@@ -161,7 +161,10 @@ _dsh_call() { # <fichier prompt>
   out="$(mktemp "$_STATE_DIR/tmp/dsh-out.XXXXXX")"
   err="$(mktemp "$_STATE_DIR/tmp/dsh-err.XXXXXX")"
   while :; do
-    sid="$(tr -d '[:space:]' < "$_SESSION_FILE" 2>/dev/null || true)"
+    sid=""
+    if [ -r "$_SESSION_FILE" ]; then
+      sid="$(tr -d '[:space:]' < "$_SESSION_FILE" 2>/dev/null || true)"
+    fi
     local -a args=(--profile headless --json --approval-policy never)
     [ -n "$sid" ] && args+=(--session-id "$sid")
     rc=0
