@@ -1,0 +1,66 @@
+name: CI
+
+"on":
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  hermetic:
+    name: Validation hermétique
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Installer jq
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends jq
+
+      - name: Syntaxe Bash
+        shell: bash
+        run: |
+          set -euo pipefail
+          while IFS= read -r file; do
+            bash -n "$file"
+          done < <(git ls-files '*.sh' '.githooks/*' 'scripts/*.env')
+
+      - name: Espaces et fins de ligne
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --check
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git diff --check "${{ github.event.pull_request.base.sha }}" HEAD
+          elif [ -n "${{ github.event.before }}" ] \
+            && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ] \
+            && git cat-file -e "${{ github.event.before }}^{commit}" 2>/dev/null; then
+            git diff --check "${{ github.event.before }}" HEAD
+          elif git rev-parse --verify -q HEAD^ >/dev/null; then
+            git diff --check HEAD^ HEAD
+          fi
+
+      - name: Syntaxe PowerShell
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v pwsh >/dev/null 2>&1; then
+            echo "pwsh absent : parseur PowerShell ignoré"
+            exit 0
+          fi
+          while IFS= read -r file; do
+            pwsh -NoProfile -Command '$source=[Console]::In.ReadToEnd(); $tokens=$null; $errors=$null; [System.Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$errors) | Out-Null; if($errors.Count){$errors|ForEach-Object{$_.Message}; exit 1}' < "$file"
+          done < <(git ls-files '*.ps1')
+
+      - name: Tests hermétiques
+        shell: bash
+        run: bash tests/run.sh
