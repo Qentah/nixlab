@@ -537,7 +537,7 @@ step_secrets() {
     chmod 600 "$assistant_tmp" || { rm -f "$assistant_tmp"; die "impossible de protéger assistant.env"; }
     assistant_token="$(sudo sed -n 's/^TELEGRAM_BOT_TOKEN=//p' /etc/nixlab/telegram.env | head -n 1)"
     assistant_chat="$(sudo sed -n 's/^TELEGRAM_CHAT_ID=//p' /etc/nixlab/telegram.env | head -n 1)"
-    assistant_oc="$(sudo tr -d '\r\n' < /etc/nixlab/opencode-go.key)"
+    assistant_oc="$(sudo cat /etc/nixlab/opencode-go.key | tr -d '\r\n')"
     [[ "$assistant_token" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]] \
       || { rm -f "$assistant_tmp"; die "TELEGRAM_BOT_TOKEN invalide dans /etc/nixlab/telegram.env — aucun secret affiché"; }
     [[ "$assistant_chat" =~ ^-?[0-9]+$ ]] \
