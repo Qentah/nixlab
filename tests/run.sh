@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Lance les tests hermétiques de NixLab : aucun Nix, Incus, réseau ni envoi réel.
 #
-# Les tests non hermétiques (tests/assistant.sh, tests/events-journal.sh) exigent
-# l'hôte/Nix et restent hors CI. N'ajouter ici que des tests hermétiques.
+# Prérequis : bash, jq, python3 et outils usuels (coreutils, curl, openssl…).
+# Tous les tests du dépôt sont hermétiques (doublures locales) et lancés en CI.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -10,6 +10,11 @@ cd "$ROOT"
 
 TESTS=(
   tests/backup-kdrive.sh
+  tests/backup-snapshot.sh
+  tests/cleanup.sh
+  tests/health.sh
+  tests/events-journal.sh
+  tests/assistant.sh
 )
 
 for test in "${TESTS[@]}"; do
