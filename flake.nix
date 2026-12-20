@@ -15,6 +15,7 @@
       modules = [
         ./configuration.nix
         ./addins/tailscale.nix
+        ./addins/caddy.nix
         hardware
       ];
     };
