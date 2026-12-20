@@ -179,6 +179,83 @@ _notify_record_sent() { # _notify_record_sent <clé> <epoch>
   mv -f -- "$tmp" "$file" || { rm -f "$tmp"; die "impossible d'actualiser l'état de notification"; }
 }
 
+_notify_html_escape() { # _notify_html_escape <texte>
+  local text="$1"
+  # \& neutralise la substitution du motif par patsub_replacement (bash ≥ 5.2).
+  text="${text//&/\&amp;}"
+  text="${text//</\&lt;}"
+  text="${text//>/\&gt;}"
+  printf '%s' "$text"
+}
+
+_notify_unit_label() { # _notify_unit_label <unité> → libellé HTML lisible
+  case "$1" in
+    nixlab-health-simulation.service) printf '🩺 <b>Santé · contrôle léger</b> <i>(simulation)</i>' ;;
+    nixlab-health-deep-simulation.service) printf '🔬 <b>Santé · contrôle approfondi</b> <i>(simulation)</i>' ;;
+    nixlab-vault-snapshot-simulation.service) printf '💾 <b>Sauvegarde · snapshot local</b> <i>(simulation)</i>' ;;
+    nixlab-vault-export-simulation.service) printf '☁️ <b>Sauvegarde · export hors site</b> <i>(simulation)</i>' ;;
+    nixlab-health.service) printf '🩺 <b>Santé · contrôle léger</b>' ;;
+    nixlab-health-deep.service) printf '🔬 <b>Santé · contrôle approfondi</b>' ;;
+    nixlab-vault-snapshot.service) printf '💾 <b>Sauvegarde · snapshot local</b>' ;;
+    nixlab-vault-export.service) printf '☁️ <b>Sauvegarde · export hors site</b>' ;;
+    nixlab-*-simulation.service) printf '🧪 <b>Simulation d’alerte</b>' ;;
+    *) printf '🔔 <b>Unité systemd</b>' ;;
+  esac
+}
+
+_notify_result_label() { # _notify_result_label <result> <statut> <unité>
+  local result="$1" status="$2" unit="$3"
+  case "$result" in
+    exit-code)
+      if [ "$status" = "2" ] && [[ "$unit" == nixlab-health* ]]; then
+        printf '⚠️ Avertissement (code 2)'
+      elif [ -n "$status" ] && [ "$status" != "0" ]; then
+        printf '❌ Échec (code %s)' "$status"
+      else
+        printf '❌ Échec (code de sortie)'
+      fi
+      ;;
+    signal) printf '🛑 Interrompu par un signal (%s)' "${status:-inconnu}" ;;
+    timeout) printf '⏱️ Délai dépassé' ;;
+    resources) printf '📉 Ressources insuffisantes' ;;
+    dependency) printf '🧩 Dépendance en échec' ;;
+    protocol) printf '🔌 Erreur de protocole' ;;
+    watchdog) printf '🐕 Watchdog déclenché' ;;
+    core-dump) printf '💥 Crash (core dump)' ;;
+    *) printf '❌ Échec (%s)' "${result:-inconnu}" ;;
+  esac
+}
+
+# Extrait au plus deux lignes d'erreur/avertissement émises par nos propres
+# scripts ([health]/[backup]) pour l'invocation en échec. Aucun journal brut
+# n'est envoyé, et l'absence d'accès au journal est silencieuse.
+_notify_journal_detail() { # _notify_journal_detail <unité>
+  local unit="$1" inv journal
+  command -v journalctl >/dev/null 2>&1 || return 0
+  inv="$(_notify_systemd_field "$unit" InvocationID)"
+  if [ -n "$inv" ]; then
+    journal="$(journalctl -u "$unit" "_SYSTEMD_INVOCATION_ID=$inv" -n 80 --no-pager -o cat 2>/dev/null || true)"
+  else
+    journal="$(journalctl -u "$unit" -n 80 --no-pager -o cat 2>/dev/null || true)"
+  fi
+  [ -n "$journal" ] || return 0
+  printf '%s\n' "$journal" | awk '
+    /ERREUR : |AVERTISSEMENT : / {
+      line=$0
+      sub(/^\[[a-z]+\] /, "", line)
+      sub(/^(ERREUR|AVERTISSEMENT) : /, "", line)
+      if (line == "" || line in seen) next
+      seen[line]=1
+      lines[++n]=line
+    }
+    END { start=(n>2?n-1:1); for(i=start;i<=n;i++) print lines[i] }
+  ' | while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    [ "${#line}" -le 220 ] || line="${line:0:219}…"
+    printf '%s\n' "$line"
+  done
+}
+
 _notify_send_telegram() { # _notify_send_telegram <message>
   local message="$1" response_file err_file http_code="" curl_rc=0 url description=""
   require_cmd curl
@@ -197,6 +274,7 @@ _notify_send_telegram() { # _notify_send_telegram <message>
       --output "$response_file" --write-out '%{http_code}' \
       --config <(printf 'url = "%s"\n' "$url") \
       --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+      --data-urlencode "parse_mode=HTML" \
       --data-urlencode "text=${message}" \
       2>"$err_file"
   )" || curl_rc=$?
@@ -220,6 +298,7 @@ _notify_send_telegram() { # _notify_send_telegram <message>
 
 nixlab_notify_main() {
   local mode="${1:-}" unit="" host message state_key now_epoch last elapsed result status
+  local host_html unit_html unit_label result_label detail detail_block="" detail_line icon title
 
   if [ "$#" -eq 0 ]; then
     usage >&2
@@ -242,10 +321,11 @@ nixlab_notify_main() {
   _notify_require_tools
   _notify_load_config
   host="$(_notify_hostname)"
+  host_html="$(_notify_html_escape "$host")"
 
   if [ "$mode" = "--test" ]; then
-    message="$(printf '[NixLab] TEST — %s\nLes notifications Telegram NixLab fonctionnent.\nHeure : %s' \
-      "$host" "$(date '+%Y-%m-%d %H:%M:%S %Z')")"
+    message="$(printf '✅ <b>NixLab · test Telegram</b>\n\n👋 Les notifications d’alerte de <b>%s</b> sont opérationnelles.\n\n🕒 %s' \
+      "$host_html" "$(date '+%d/%m/%Y à %H:%M:%S %Z')")"
     if ! _notify_send_telegram "$message"; then
       return 1
     fi
@@ -279,9 +359,26 @@ nixlab_notify_main() {
 
   result="$(_notify_systemd_field "$unit" Result)"
   status="$(_notify_systemd_field "$unit" ExecMainStatus)"
-  message="$(printf '[NixLab] ALERTE — %s\nUnité : %s\nRésultat : %s (statut %s)\nHeure : %s\nDétail : journalctl -u %s -n 30' \
-    "$host" "$unit" "${result:-inconnu}" "${status:-inconnu}" \
-    "$(date '+%Y-%m-%d %H:%M:%S %Z')" "$unit")"
+  unit_html="$(_notify_html_escape "$unit")"
+  unit_label="$(_notify_unit_label "$unit")"
+  result_label="$(_notify_result_label "${result:-inconnu}" "${status:-}" "$unit")"
+  icon="🚨"
+  title="alerte"
+  if [ "$result" = "exit-code" ] && [ "$status" = "2" ] && [[ "$unit" == nixlab-health* ]]; then
+    icon="⚠️"
+    title="avertissement"
+  fi
+  detail="$(_notify_journal_detail "$unit")"
+  if [ -n "$detail" ]; then
+    detail_block=$'\n📝 <b>Détail</b>\n'
+    while IFS= read -r detail_line; do
+      [ -n "$detail_line" ] || continue
+      detail_block+="• $(_notify_html_escape "$detail_line")"$'\n'
+    done <<< "$detail"
+  fi
+  message="$(printf '%s <b>NixLab · %s</b> · %s\n\n%s\n%s · <code>%s</code>\n%s\n🕒 %s\n🔎 <code>journalctl -u %s -n 30</code>' \
+    "$icon" "$title" "$host_html" "$unit_label" "$result_label" "$unit_html" \
+    "$detail_block" "$(date '+%d/%m/%Y à %H:%M:%S %Z')" "$unit_html")"
 
   if ! _notify_send_telegram "$message"; then
     _notify_lock_release

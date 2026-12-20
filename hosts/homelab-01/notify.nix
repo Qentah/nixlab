@@ -56,8 +56,13 @@ in
       Nice = 10;
 
       # Isolation légère du processus de notification : aucun secret de
-      # l'hôte accessible, aucun privilège, réseau sortant seulement.
+      # l'hôte accessible, aucun privilège, réseau sortant seulement. Le
+      # groupe systemd-journal permet uniquement de lire les lignes
+      # d'erreur du journal pour l'unité en échec (détail du message) ;
+      # le script n'en extrait que les lignes [health]/[backup] ERREUR ou
+      # AVERTISSEMENT, jamais le journal brut.
       DynamicUser = true;
+      SupplementaryGroups = [ "systemd-journal" ];
       StateDirectory = "nixlab-notify";
       StateDirectoryMode = "0700";
       LoadCredential = "telegram.env:/etc/nixlab/telegram.env";

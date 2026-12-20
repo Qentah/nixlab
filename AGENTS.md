@@ -327,15 +327,22 @@ Poste opérateur (Windows)
   pas de `OnFailure` pour éviter toute boucle. Chaque instance tourne avec
   `DynamicUser=true`, `StateDirectory=nixlab-notify`,
   `LoadCredential=telegram.env:/etc/nixlab/telegram.env`, `ProtectSystem=strict`,
-  `ProtectHome=yes`, `NoNewPrivileges`, capacités vidées, filtres d'appels
+  `ProtectHome=yes`, `NoNewPrivileges`, capacités vidées,
+  `SupplementaryGroups=systemd-journal` (lecture seule du journal),
+  filtres d'appels
   système et familles réseau limitées à `AF_UNIX`/`AF_INET`/`AF_INET6` ; sans
   fichier `/etc/nixlab/telegram.env` non vide, `ConditionFileNotEmpty` saute
   l'unité sans échec. Le fichier `/etc/nixlab/telegram.env` doit rester `0600`
   root (aucun bit groupe/autres) ; sous systemd, `LoadCredential` en fournit
   une copie `0440` au service, que le script accepte (seuls les droits
-  « autres » y sont refusés). Le message court contient hôte, unité, `Result`,
-  `ExecMainStatus`, heure et commande `journalctl` ; aucun extrait de journal ni
-  secret. `nixlab-notify --test` envoie un message de test sans lire ni
+  « autres » y sont refusés). Le message est en HTML Telegram (gras, emoji,
+  libellé lisible par unité, résultat traduit en français, heure locale et
+  commande `journalctl`) et inclut jusqu'à deux lignes de cause
+  (`ERREUR :`/`AVERTISSEMENT :` émises par `[health]`/`[backup]` pour
+  l'invocation en échec), extraites du journal de l'unité via
+  `SupplementaryGroups=systemd-journal`, filtrées et tronquées à 220
+  caractères ; jamais de journal brut ni de secret.
+  `nixlab-notify --test` envoie un message de test sans lire ni
   modifier l'état. Le jeton n'est jamais dans les arguments de `curl` ni dans
   les journaux (URL transmise par `--config` sur descripteur). Anti-spam :
   état `/var/lib/nixlab-notify/notify-state.env` (0600, `StateDirectory`),
