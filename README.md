@@ -7,7 +7,6 @@ restent la source de vérité du système.
 
 - Exploitation, diagnostic, rollback, sauvegardes et PRA : [RUNBOOK.md](RUNBOOK.md)
 - Architecture, invariants et règles agents : [AGENTS.md](AGENTS.md)
-- Intégration continue : [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
 
 ## Architecture en bref
 
@@ -98,7 +97,7 @@ par l'environnement.
 | `~/.config/nixlab/backup-recipient.pub` (hôte) | oui pour l'export | Clé publique SSH de l'opérateur ou `age1…` → `/etc/nixlab/age-recipient.pub` ; la clé privée n'est jamais stockée sur l'hôte. |
 
 Tous les fichiers `secrets/**` et `.ssh/**` sont ignorés par `.gitignore`, sauf
-leurs gabarits d'exemple (`*.example`) ; le hook pre-commit refuse tout secret
+leurs gabarits d'exemple (`*.example`) ; le hook pre-commit local refuse tout secret
 indexé. Sans
 `backup.conf`, les exports hors site échouent (alerte après la grâce initiale)
 et `backup` reste à configurer avant le PRA.
@@ -124,4 +123,4 @@ Le détail des étapes, des diagnostics, du rollback et du PRA se trouve dans
 [RUNBOOK.md](RUNBOOK.md). Les 6 suites hermétiques (`backup-kdrive.sh`,
 `backup-snapshot.sh`, `cleanup.sh`, `health.sh`, `events-journal.sh`,
 `assistant.sh` ; sans Nix ni Incus ; `jq` et `python3` requis) se lancent
-localement et en CI avec `bash tests/run.sh`.
+localement avec `bash tests/run.sh`.

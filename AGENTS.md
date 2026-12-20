@@ -38,7 +38,7 @@
 - **Secrets** : jamais dans Git, le store Nix ou les journaux ; jamais affichés ; contrôler présence, permissions (0600/0640) et structure.
   `.gitignore` et le hook refusent **tout** `secrets/**` et `.ssh/**` sauf les gabarits `*.example` (`.ssh/connections.conf.example`,
   `secrets/{caddy.env,backup.conf,tailscale.authkey,telegram.env,opencode-go.key}.example`).
-- **Hook local** : `git config core.hooksPath .githooks` ; `.githooks/pre-commit` vérifie `scripts/check-connections.sh`, refuse secrets/paramètres locaux
+- **Hook local (non versionné)** : `git config core.hooksPath .githooks` ; `.githooks/pre-commit` vérifie `scripts/check-connections.sh`, refuse secrets/paramètres locaux
   indexés, CR et `git diff --check`, valide `secrets/backup.conf.example` et la syntaxe Bash/PowerShell/Nix indexée (Nix si disponible).
 - **`hardware-configuration.nix` hors dépôt** : généré dans `/etc/nixos/` (`nixos-generate-config`, ou `bootstrap-host.sh`/`deploy.sh host` s'il manque),
   importé par chemin absolu depuis `hosts/homelab-01/configuration.nix` ; ne jamais le copier ni le committer (UUID machine).
@@ -210,9 +210,7 @@ sudo nixlab-vault-backup drill
   prétendre à un déploiement réel réussi sans l'hôte.
 - **Hôte (uniquement si un déploiement/une validation y est explicitement demandé)** : `. ./scripts/lab.env` puis `nix flake check --impure`, `nix build --impure .#nixosConfigurations.<cfg>.config.system.build.<artefact>`
   ciblé, `nix eval --raw --impure --file scripts/facts.nix` ; `bash -n scripts/*.sh tests/*.sh` ; `bash tests/run.sh` (6 tests hermétiques) ; `./scripts/deploy.sh verify` ; `sudo nixlab-health [--deep]` ; `systemctl list-timers 'nixlab-*'` ; `./scripts/cleanup.sh -n` avant toute purge.
-- **CI** : `.github/workflows/ci.yml` (`ubuntu-latest`) installe `jq`, exécute `bash -n` sur les `.sh`, `git diff --check`, le parseur PowerShell si `pwsh` est présent, puis `bash tests/run.sh`.
-  **Aucun Nix ni Incus en CI** ; `tests/run.sh` lance les 6 tests hermétiques (doublures locales). Ne pas ajouter
-  de job qui échoue à cause de l'existant.
+- **Validation locale** : `bash tests/run.sh` lance les 6 tests hermétiques (doublures locales), sans Nix ni Incus.
 
 ## 7. Pièges actionnables
 

@@ -29,5 +29,6 @@ docs/
 .worktrees/
 .superpowers/
 
+# Hook Git et workflow CI locaux (non versionnés)
 .githooks/
 .github/

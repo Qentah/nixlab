@@ -2,7 +2,7 @@
 # Lance les tests hermétiques de NixLab : aucun Nix, Incus, réseau ni envoi réel.
 #
 # Prérequis : bash, jq, python3 et outils usuels (coreutils, curl, openssl…).
-# Tous les tests du dépôt sont hermétiques (doublures locales) et lancés en CI.
+# Tous les tests du dépôt sont hermétiques (doublures locales) et lancés localement.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
