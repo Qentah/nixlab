@@ -347,7 +347,7 @@ health_check_services() {
   log "relais d'événements sur l'hôte :"
   systemctl is-active --quiet nixlab-event-relay.service \
     || die "service nixlab-event-relay inactif sur l'hôte — voir « systemctl status nixlab-event-relay » et « journalctl -u nixlab-event-relay »"
-  log "OK : relais d'événements actif (journal → notification)"
+  log "OK : relais d'événements actif (archivage des faits)"
 
   _health_check_tailscale
 }

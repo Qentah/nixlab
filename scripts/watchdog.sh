@@ -5,9 +5,9 @@
 # snapshot local horaire, export hors site quotidien) sont actives et que leur
 # dernière activité (déclenchement, ou activation à défaut) n'a pas dépassé
 # son seuil. En cas d'anomalie, le service échoue après avoir journalisé des
-# lignes `[watchdog] AVERTISSEMENT : …` ; `OnFailure=` (notify.nix) déclenche
-# l'alerte Telegram, dont le détail reprend ces lignes. Le contrôle léger
-# vérifie en retour la minuterie de surveillance (couverture mutuelle).
+# lignes `[watchdog] AVERTISSEMENT : …` ; `OnFailure=` (events.nix) publie un
+# fait `unit.failed` que l'assistant notifie. Le contrôle léger vérifie en
+# retour la minuterie de surveillance (couverture mutuelle).
 #
 # Constantes injectées par le wrapper Nix (watchdog.nix) ou dérivées de
 # lab.env en mode dépôt : MAX_LIGHT_AGE, MAX_DEEP_AGE, MAX_SNAPSHOT_AGE,
