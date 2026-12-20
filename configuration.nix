@@ -10,14 +10,13 @@
 
   networking.firewall = {
     enable = true;
-    allowedTCPPorts = [ 22 ];
   };
 
   nix.settings.experimental-features = [ "nix-command" "flakes" ];
 
   services.openssh = {
     enable = true;
-    openFirewall = false;
+    openFirewall = true;
     settings = {
       PasswordAuthentication = false;
       KbdInteractiveAuthentication = false;
