@@ -232,6 +232,21 @@ in
       };
     };
 
+    # Notifications Telegram des échecs d'unités systemd (hôte uniquement).
+    # Un même échec persistant n'est pas répété à chaque tick : cooldown par
+    # unité, état persistant dans /var/lib/nixlab-notify.
+    notify = {
+      cooldownSeconds = lib.mkOption {
+        type = lib.types.int;
+        default = 21600;
+        description = ''
+          Délai minimal (secondes) entre deux alertes Telegram pour une même
+          unité en échec (défaut : 6 h). Un envoi en erreur n'est pas compté
+          comme envoyé et sera retenté au prochain échec.
+        '';
+      };
+    };
+
   };
 
   config = {
@@ -261,6 +276,10 @@ in
       {
         assertion = cfg.health.tlsWarnDays >= 1;
         message = "nixlab.health.tlsWarnDays doit être un entier positif.";
+      }
+      {
+        assertion = cfg.notify.cooldownSeconds >= 0;
+        message = "nixlab.notify.cooldownSeconds doit être un entier positif ou nul.";
       }
     ];
   };

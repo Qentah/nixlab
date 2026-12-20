@@ -236,6 +236,48 @@ step_host() {
     log_warn "clé publique SSH opérateur absente : les exports hors site échoueront tant que /etc/nixlab/age-recipient.pub n'est pas provisionné"
   fi
 
+  # Notifications Telegram (optionnelles) : source ~/.config/nixlab/telegram.env
+  # (0600, deux lignes TELEGRAM_BOT_TOKEN et TELEGRAM_CHAT_ID) → fichier
+  # 0600 root:root installé atomiquement. Sans ce fichier, l'unité de
+  # notification est sautée par ConditionFileNotEmpty (aucun échec).
+  if [ -s "$HOME/.config/nixlab/telegram.env" ]; then
+    local telegram_src="$HOME/.config/nixlab/telegram.env" telegram_tmp telegram_line
+    local telegram_count=0 telegram_token=0 telegram_chat=0
+    telegram_tmp="$(mktemp)" || die "impossible de créer un fichier temporaire pour telegram.env"
+    chmod 600 "$telegram_tmp" || { rm -f "$telegram_tmp"; die "impossible de protéger le temporaire telegram.env"; }
+    sed 's/\r$//' "$telegram_src" > "$telegram_tmp" \
+      || { rm -f "$telegram_tmp"; die "impossible de lire ~/.config/nixlab/telegram.env"; }
+    while IFS= read -r telegram_line || [ -n "$telegram_line" ]; do
+      case "$telegram_line" in
+        ''|'#'*) continue ;;
+      esac
+      telegram_count=$((telegram_count + 1))
+      if [[ "$telegram_line" =~ ^TELEGRAM_BOT_TOKEN=[0-9]+:[A-Za-z0-9_-]+$ ]]; then
+        telegram_token=$((telegram_token + 1))
+      elif [[ "$telegram_line" =~ ^TELEGRAM_CHAT_ID=-?[0-9]+$ ]]; then
+        telegram_chat=$((telegram_chat + 1))
+      else
+        rm -f "$telegram_tmp"
+        die "~/.config/nixlab/telegram.env invalide (format ou placeholder incorrect) — aucun secret affiché"
+      fi
+    done < "$telegram_tmp"
+    if [ "$telegram_count" -ne 2 ] || [ "$telegram_token" -ne 1 ] || [ "$telegram_chat" -ne 1 ]; then
+      rm -f "$telegram_tmp"
+      die "~/.config/nixlab/telegram.env invalide : TELEGRAM_BOT_TOKEN et TELEGRAM_CHAT_ID attendus exactement une fois — aucun secret affiché"
+    fi
+    sudo install -d -m 0755 /etc/nixlab
+    sudo install -m 0600 -o root -g root "$telegram_tmp" /etc/nixlab/telegram.env.tmp \
+      || { rm -f "$telegram_tmp"; die "impossible d'installer le fichier temporaire telegram.env"; }
+    sudo mv -f /etc/nixlab/telegram.env.tmp /etc/nixlab/telegram.env \
+      || { rm -f "$telegram_tmp"; die "impossible d'activer /etc/nixlab/telegram.env"; }
+    rm -f "$telegram_tmp"
+    log "configuration Telegram installée (/etc/nixlab/telegram.env, 0600)"
+  elif sudo test -s /etc/nixlab/telegram.env; then
+    log "configuration Telegram déjà présente (/etc/nixlab/telegram.env)"
+  else
+    log "configuration Telegram absente : notifications Telegram désactivées (optionnel)"
+  fi
+
   # Tailscale optionnel : la clé doit être installée avant le switch pour que
   # l'activation puisse démarrer tailscaled-autoconnect. Sans clé, on ne touche
   # à rien (le service amont est neutralisé par ConditionPathExists).

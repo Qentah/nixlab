@@ -11,6 +11,7 @@ $connectionsPath = Join-Path $repoDir '.ssh\connections.conf'
 $caddyEnvPath = Join-Path $repoDir 'secrets\caddy.env'
 $backupConfPath = Join-Path $repoDir 'secrets\backup.conf'
 $tailscaleKeyPath = Join-Path $repoDir 'secrets\tailscale.authkey'
+$telegramEnvPath = Join-Path $repoDir 'secrets\telegram.env'
 $bootstrapPath = Join-Path $PSScriptRoot 'bootstrap-windows.ps1'
 
 function Read-ConnectionConfig([string]$Path) {
@@ -144,6 +145,27 @@ try {
         $tailscaleKeyPresent = $true
     }
 
+    # Telegram (optionnel) : deux lignes NOM=valeur sans placeholder, jeton
+    # BotFather et chat_id numérique. Le fichier réel est ignoré par Git et
+    # n'est jamais affiché ; script/notify.sh revalide sa structure et ses
+    # permissions au déploiement.
+    $telegramEnvPresent = $false
+    if (Test-Path -LiteralPath $telegramEnvPath -PathType Leaf) {
+        if ((Get-Item -LiteralPath $telegramEnvPath).Length -eq 0) {
+            throw "secrets\telegram.env est vide. Aucun secret n’a été affiché."
+        }
+        $telegramRaw = (Get-Content -LiteralPath $telegramEnvPath -Raw) -replace "`r", ''
+        $telegramLines = @($telegramRaw -split "`n" | Where-Object { $_ -ne '' -and -not $_.StartsWith('#') })
+        $telegramTokenLines = @($telegramLines | Where-Object { $_ -match '^TELEGRAM_BOT_TOKEN=' })
+        $telegramChatLines = @($telegramLines | Where-Object { $_ -match '^TELEGRAM_CHAT_ID=' })
+        if ($telegramLines.Count -ne 2 -or $telegramTokenLines.Count -ne 1 -or $telegramChatLines.Count -ne 1 -or
+            $telegramTokenLines[0] -cnotmatch '^TELEGRAM_BOT_TOKEN=[0-9]+:[A-Za-z0-9_-]+$' -or
+            $telegramChatLines[0] -cnotmatch '^TELEGRAM_CHAT_ID=-?[0-9]+$') {
+            throw "secrets\telegram.env invalide : attendu exactement TELEGRAM_BOT_TOKEN=<id>:<secret> et TELEGRAM_CHAT_ID=<entier>, sans placeholder. Aucun secret n’a été affiché."
+        }
+        $telegramEnvPresent = $true
+    }
+
     $cfg = Read-ConnectionConfig $connectionsPath
     foreach ($required in 'NIXLAB_SSH_HOST', 'NIXLAB_REMOTE_REPO_DIR', 'NIXLAB_GIT_REMOTE_URL') {
         if ([string]::IsNullOrWhiteSpace([string]$cfg[$required]) -or $cfg[$required] -match 'REMPLACER-PAR') {
@@ -165,7 +187,7 @@ try {
     $plan = @'
 Cette opération va :
   1. configurer et vérifier l'accès SSH Windows ;
-  2. transférer la clé publique opérateur, le secret Caddy et, s'ils existent, backup.conf et tailscale.authkey vers des emplacements privés hors du clone ;
+  2. transférer la clé publique opérateur, le secret Caddy et, s'ils existent, backup.conf, tailscale.authkey et telegram.env vers des emplacements privés hors du clone ;
   3. vérifier et mettre à jour le clone distant sans écraser ses changements ;
   4. exécuter bootstrap-host.sh puis deploy.sh all.
 Le dépôt local doit être propre, publié et synchronisé. Aucun secret ne sera affiché.
@@ -212,6 +234,7 @@ Le dépôt local doit être propre, publié et synchronisé. Aucun secret ne ser
     $stageCaddy = "$stageDir/caddy.env"
     $stageBackupConf = "$stageDir/backup.conf"
     $stageTailscaleKey = "$stageDir/tailscale.authkey"
+    $stageTelegramEnv = "$stageDir/telegram.env"
     $sshBase = @('-i', $identity, '-p', $sshPort, '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10')
     $scpBase = @('-i', $identity, '-P', $sshPort, '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10')
 
@@ -234,7 +257,8 @@ Le dépôt local doit être propre, publié et synchronisé. Aucun secret ne ser
     $createStage = "set -eu; umask 077; mkdir -p ~/$stageDir; chmod 700 ~/$stageDir"
     $stageBackupExtra = if ($backupFiles.Count -gt 0) { " ~/$stageBackupConf" } else { '' }
     $stageTailscaleExtra = if ($tailscaleKeyPresent) { " ~/$stageTailscaleKey" } else { '' }
-    $cleanupRemote = "rm -f ~/$stageConfig ~/$stagePublicKey ~/$stageCaddy$stageBackupExtra$stageTailscaleExtra; rmdir ~/$stageDir 2>/dev/null || true"
+    $stageTelegramExtra = if ($telegramEnvPresent) { " ~/$stageTelegramEnv" } else { '' }
+    $cleanupRemote = "rm -f ~/$stageConfig ~/$stagePublicKey ~/$stageCaddy$stageBackupExtra$stageTailscaleExtra$stageTelegramExtra; rmdir ~/$stageDir 2>/dev/null || true"
     Invoke-Native -Executable $ssh -Arguments (@($sshBase) + @($target, $createStage)) -Failure 'Échec de la création du répertoire temporaire distant'
     try {
         Invoke-Native -Executable $scp -Arguments (@($scpBase) + @($connectionsPath, "${target}:$stageConfig")) -Failure 'Échec du transfert de la configuration SSH'
@@ -247,22 +271,26 @@ Le dépôt local doit être propre, publié et synchronisé. Aucun secret ne ser
         if ($tailscaleKeyPresent) {
             Invoke-Native -Executable $scp -Arguments (@($scpBase) + @($tailscaleKeyPath, "${target}:$stageTailscaleKey")) -Failure 'Échec du transfert de la clé Tailscale'
         }
+        if ($telegramEnvPresent) {
+            Invoke-Native -Executable $scp -Arguments (@($scpBase) + @($telegramEnvPath, "${target}:$stageTelegramEnv")) -Failure 'Échec du transfert de la configuration Telegram'
+        }
 
         $backupInstall = ''
         if ($backupFiles.Count -gt 0) {
             $backupInstall = "; install -m 600 ~/$stageBackupConf ~/.config/nixlab/backup.conf"
         }
         $tailscaleInstall = if ($tailscaleKeyPresent) { "; install -m 600 ~/$stageTailscaleKey ~/.config/nixlab/tailscale.authkey" } else { '' }
+        $telegramInstall = if ($telegramEnvPresent) { "; install -m 600 ~/$stageTelegramEnv ~/.config/nixlab/telegram.env" } else { '' }
         # Normaliser en LF TOUS les fichiers texte dans le répertoire de dépôt
         # privé (0700, umask 077) avant leur installation : connections.conf est
         # sourcé par Bash via lab.env, caddy.env est lu par systemd
         # (EnvironmentFile), la clé publique opérateur et backup.conf sont aussi
         # des fichiers texte. sed agit sur les octets sans modifier les
         # permissions ; les install qui suivent gardent les modes 600/644.
-        $normalizeStage = "sed -i 's/\r`$//' ~/$stageConfig ~/$stagePublicKey ~/$stageCaddy$stageBackupExtra$stageTailscaleExtra"
+        $normalizeStage = "sed -i 's/\r`$//' ~/$stageConfig ~/$stagePublicKey ~/$stageCaddy$stageBackupExtra$stageTailscaleExtra$stageTelegramExtra"
         # Le résultat de dirname est entre guillemets (substitution de commande
         # protégée) pour qu'un chemin contenant des espaces reste un seul argument.
-        $prepareRemote = "set -eu; umask 077; $normalizeStage; mkdir -p $remoteRepoQ/.ssh `"`$(dirname $operatorKeyQ)`" ~/.config/nixlab; chmod 700 $remoteRepoQ/.ssh ~/.config/nixlab; install -m 600 ~/$stageConfig $remoteRepoQ/.ssh/connections.conf; install -m 644 ~/$stagePublicKey $operatorKeyQ; install -m 644 ~/$stagePublicKey ~/.config/nixlab/backup-recipient.pub; install -m 600 ~/$stageCaddy ~/.config/nixlab/caddy.env$backupInstall$tailscaleInstall; rm -f ~/$stageConfig ~/$stagePublicKey ~/$stageCaddy$stageBackupExtra$stageTailscaleExtra; rmdir ~/$stageDir"
+        $prepareRemote = "set -eu; umask 077; $normalizeStage; mkdir -p $remoteRepoQ/.ssh `"`$(dirname $operatorKeyQ)`" ~/.config/nixlab; chmod 700 $remoteRepoQ/.ssh ~/.config/nixlab; install -m 600 ~/$stageConfig $remoteRepoQ/.ssh/connections.conf; install -m 644 ~/$stagePublicKey $operatorKeyQ; install -m 644 ~/$stagePublicKey ~/.config/nixlab/backup-recipient.pub; install -m 600 ~/$stageCaddy ~/.config/nixlab/caddy.env$backupInstall$tailscaleInstall$telegramInstall; rm -f ~/$stageConfig ~/$stagePublicKey ~/$stageCaddy$stageBackupExtra$stageTailscaleExtra$stageTelegramExtra; rmdir ~/$stageDir"
         Invoke-Native -Executable $ssh -Arguments (@($sshBase) + @($target, $prepareRemote)) -Failure 'Échec de la préparation des fichiers distants'
     } finally {
         & $ssh @($sshBase + @($target, $cleanupRemote)) 2>$null

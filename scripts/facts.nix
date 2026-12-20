@@ -37,6 +37,7 @@ builtins.concatStringsSep "" [
   (line "DISK_WARN_PERCENT" n.health.diskWarnPercent)
   (line "DISK_CRITICAL_PERCENT" n.health.diskCriticalPercent)
   (line "TLS_WARN_DAYS" n.health.tlsWarnDays)
+  (line "NOTIFY_COOLDOWN_SECONDS" n.notify.cooldownSeconds)
   (line "ADMIN_USER" n.adminUser)
   (line "VAULT_PUBLIC_URL" "https://vault.${baseDomain}:${toString n.vaultPublicPort}")
   (line "INCUS_PUBLIC_URL" "https://incus.${baseDomain}:${toString n.incusPublicPort}")

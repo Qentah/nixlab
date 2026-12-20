@@ -27,6 +27,7 @@
 | Stockage | pool Incus Btrfs `nixlab-btrfs` (8 GiB), volume `nixlab-vaultwarden` → `/var/lib/vaultwarden` |
 | Sauvegardes | snapshot froid horaire local (168 max, 7 j) ; export full quotidien chiffré `age` vers les cibles actives de `/etc/nixlab/backup.conf` ; CLI `nixlab-vault-backup` (`check-remote` : présence de la dernière archive + `.sha256`) ; `verify` bloquant (état, services, TLS public, 301 + destination, négatif 8222, timers/fraîcheur, absence prolongée après grâce) ; détail §4, §8 |
 | Santé / exploitation | `nixlab-health` (paquet hôte + CLI) : contrôle léger toutes les 15 min (`nixlab-health.timer`, sondes partagées avec `verify` : services, exposition Incus loopback + refus 403 bridge, `/alive`, TLS/expiration, capacité, sauvegardes) ; contrôle approfondi hebdomadaire (`nixlab-health-deep.timer`, `--deep` : drill SQLite + présence des archives distantes) ; état de grâce non secret `/var/lib/nixlab/health-state.env` ; sérialisation par verrou `flock` exclusif `/var/lib/nixlab/health.lock` (légers, approfondis, manuels et `verify`) ; détail §4, §8 |
+| Notifications Telegram | Optionnelles, hôte uniquement : `nixlab-notify` (sandbox systemd `DynamicUser`, jeton via `LoadCredential`) déclenché par `OnFailure=` de `nixlab-health`, `nixlab-health-deep`, `nixlab-vault-snapshot` et `nixlab-vault-export` ; anti-spam persistant `/var/lib/nixlab-notify/notify-state.env` (cooldown 6 h par unité, `nixlab.notify.cooldownSeconds`) ; secret `/etc/nixlab/telegram.env` (0600 root, hors dépôt) ; sans secret, unité sautée sans échec. Service cloud : les alertes quittent le tailnet ; pas de chatbot dans cette première partie ; détail §4, §8, §9 |
 | Tailscale | optionnel, non interactif : client simple sans subnet router ni exit node, nom Tailscale/MagicDNS `nixlab`, Tailscale SSH activé (`--ssh`, ACL du tailnet requise), clé `/etc/nixlab/tailscale.authkey` (0600, hors dépôt) ; `secrets/tailscale.authkey` au setup ou `deploy.sh tailscale` plus tard ; sans clé, démon non connecté sans impact ; IPv4 souhaitée `100.64.2.254` non imposable par l'hôte (console Tailscale / IP pool beta), avertissement si différente |
 | Admin | `admin`, seul compte SSH (clés uniquement ; root SSH désactivé) ; hôte : mot de passe pour `sudo` et console Proxmox/ttyS0 ; conteneurs : sudo NOPASSWD limité à `admin` (`%wheel` avec mot de passe) |
 | Déploiement | `./scripts/deploy.sh <étape>` — étapes : `host image instances secrets configs tailscale verify all` ; `configs` = nouvelle génération `vault-01` ; `host` inclut Tailscale s'il est configuré |
@@ -48,7 +49,7 @@
   atomique, comme `scripts/bootstrap-host.sh` avant de composer `authorized_keys`.
   Côté PowerShell, `scripts/setup.ps1` normalise en LF **tous** les fichiers texte
   déposés dans `~/.nixlab-setup` (`connections.conf`, `caddy.env`, clé publique,
-  `backup.conf`, `tailscale.authkey` s'ils existent) avant leur `install` ; ne jamais committer de CRLF
+  `backup.conf`, `tailscale.authkey`, `telegram.env` s'ils existent) avant leur `install` ; ne jamais committer de CRLF
   et vérifier les octets en cas de doute.
 - **`hardware-configuration.nix` hors dépôt** : généré sur l'hôte dans
   `/etc/nixos/hardware-configuration.nix` (`nixos-generate-config`), importé par
@@ -316,11 +317,36 @@ Poste opérateur (Windows)
   reste bloquant sur les échecs ; les avertissements n'y échouent pas le
   déploiement. Les unités ne sont pas activées par `deploy.sh host` au-delà de
   ce que fait `nixos-rebuild switch` (timers `wantedBy = timers.target`).
+- **Notifications Telegram (optionnelles, hors chatbot)** : `scripts/notify.sh`
+  est empaqueté en `nixlab-notify` (`hosts/homelab-01/notify.nix`, injecté dans
+  `environment.systemPackages`). Un échec systemd des unités
+  `nixlab-health.service`, `nixlab-health-deep.service`,
+  `nixlab-vault-snapshot.service` et `nixlab-vault-export.service` déclenche
+  l'unité template `nixlab-notify@.service` via `OnFailure=nixlab-notify@%n.service`
+  (y compris code santé `2`, timeout ou signal) ; l'unité de notification n'a
+  pas de `OnFailure` pour éviter toute boucle. Chaque instance tourne avec
+  `DynamicUser=true`, `StateDirectory=nixlab-notify`,
+  `LoadCredential=telegram.env:/etc/nixlab/telegram.env`, `ProtectSystem=strict`,
+  `ProtectHome=yes`, `NoNewPrivileges`, capacités vidées, filtres d'appels
+  système et familles réseau limitées à `AF_UNIX`/`AF_INET`/`AF_INET6` ; sans
+  fichier `/etc/nixlab/telegram.env` non vide, `ConditionFileNotEmpty` saute
+  l'unité sans échec. Le message court contient hôte, unité, `Result`,
+  `ExecMainStatus`, heure et commande `journalctl` ; aucun extrait de journal ni
+  secret. `nixlab-notify --test` envoie un message de test sans lire ni
+  modifier l'état. Le jeton n'est jamais dans les arguments de `curl` ni dans
+  les journaux (URL transmise par `--config` sur descripteur). Anti-spam :
+  état `/var/lib/nixlab-notify/notify-state.env` (0600, `StateDirectory`),
+  cooldown par unité (`nixlab.notify.cooldownSeconds`, défaut 21600 s = 6 h) ;
+  un échec d'envoi (réseau ou refus Telegram) n'enregistre rien et renvoie `1`.
+  Aucune alerte de rétablissement en v1. Telegram étant un service externe,
+  ces messages quittent le tailnet : ne jamais y mettre de secret.
 - **Limites connues** : le site IP par CA interne (`tls internal`) n'est
   toujours pas contrôlé ; la joignabilité depuis l'extérieur réel n'est pas
   prouvée depuis l'hôte ; si l'hôte entier est arrêté, aucune sonde ni
-  notification locale ne peut s'exécuter (aucun ntfy ni sonde externe à ce
-  stade).
+  notification Telegram ne peut s'exécuter (aucun ntfy ni sonde externe à ce
+  stade). Les notifications Telegram dépendent de la disponibilité de Telegram
+  et des relais APNs/FCM ; le cooldown par unité peut retarder un rappel
+  jusqu'à 6 h après la première alerte.
 
 ---
 
@@ -361,6 +387,11 @@ Poste opérateur (Windows)
   tmpfiles crée aussi `/var/lib/nixlab/health.lock` (verrou persistant).
   `scripts/health.sh` fonctionne aussi en direct depuis le dépôt et est sourcé
   par `deploy.sh` pour partager les sondes de `verify`.
+- `hosts/homelab-01/notify.nix` (importé par `configuration.nix`) empaquette
+  `scripts/notify.sh` en CLI `nixlab-notify` (constante
+  `cfg.notify.cooldownSeconds` injectée), déclare l'unité sandboxée
+  `nixlab-notify@.service` et pose les `OnFailure=` des quatre unités
+  surveillées. Aucune autre instance, aucun port publié, aucune route Caddy.
 - `checks` du flake : force l'évaluation complète des trois configurations
   (`nix flake check --impure` attrape les erreurs de syntaxe et les assertions).
   `--impure` est requis (import absolu de `hardware-configuration.nix`, variables
@@ -379,7 +410,7 @@ modules/common.nix (nixlab.*)
 
 - Conséquence : **tous les scripts d'exploitation exigent `nix eval`** (échec
   bruyant, aucun fallback codé en dur) — exception : les paquets Nix
-  `nixlab-vault-backup` et `nixlab-health` (unités des timers) reçoivent les
+  `nixlab-vault-backup`, `nixlab-health` et `nixlab-notify` reçoivent les
   constantes `cfg.*` injectées au build par le module hôte, sans `nix eval` à
   l'exécution. L'évaluation est impure car `nixlab.network.hostLanIp` lit
   `NIXLAB_SSH_HOST` depuis l'environnement (`.ssh/connections.conf`).
@@ -387,8 +418,9 @@ modules/common.nix (nixlab.*)
   par Git) ; les variables locales peuvent remplacer les valeurs du flake.
 - `facts.nix` émet aussi `SNAPSHOT_PREFIX`, `FULL_PREFIX`, `LOCAL_KEEP`,
   `MAX_SNAPSHOT_AGE`, `MAX_ARCHIVE_AGE` (options `nixlab.backup.*`), ainsi que
-  `INCUS_UI_PORT`, `DISK_WARN_PERCENT`, `DISK_CRITICAL_PERCENT` et
-  `TLS_WARN_DAYS` (options `nixlab.incusUiPort`/`nixlab.health.*`). Les cibles
+  `INCUS_UI_PORT`, `DISK_WARN_PERCENT`, `DISK_CRITICAL_PERCENT`,
+  `TLS_WARN_DAYS` et `NOTIFY_COOLDOWN_SECONDS`
+  (options `nixlab.incusUiPort`/`nixlab.health.*`/`nixlab.notify.*`). Les cibles
   distantes, leurs rétentions et la configuration rclone vivent hors dépôt dans
   `/etc/nixlab/backup.conf` (fichier unique d'exploitation).
 
@@ -419,13 +451,14 @@ modules/common.nix (nixlab.*)
 | `health.schedule` / `health.deepSchedule` | `*:0/15` (toutes les 15 min) / `Sun *-*-* 03:37:00` (dimanche, heure locale) |
 | `health.diskWarnPercent` / `health.diskCriticalPercent` | `80` / `90` (% d'occupation ; avertissement / bloquant) |
 | `health.tlsWarnDays` | `14` (jours restants avant expiration d'un certificat public) |
+| `notify.cooldownSeconds` | `21600` (6 h ; délai minimal entre deux alertes Telegram pour une même unité) |
 
 Assertions du module : CIDR contenant un point, domaine sans schéma ni sous-domaine,
 rétention locale (`localKeep`) et seuils de fraîcheur (`maxSnapshotAgeSeconds`,
 `maxArchiveAgeSeconds`) ≥ 1 ; seuils disque dans 1..100 avec
-`diskWarnPercent < diskCriticalPercent` ; `tlsWarnDays` ≥ 1. Les rétentions par
-cible distante (`day` dans `backup.conf`) sont validées par `scripts/backup.sh`
-et `setup.ps1`.
+`diskWarnPercent < diskCriticalPercent` ; `tlsWarnDays` ≥ 1 ; `cooldownSeconds`
+≥ 0. Les rétentions par cible distante (`day` dans `backup.conf`) sont validées
+par `scripts/backup.sh` et `setup.ps1`.
 
 ---
 
@@ -441,6 +474,7 @@ hosts/homelab-01/networking.nix    Réseau LAN hôte : NetworkManager en DHCP in
 hosts/homelab-01/incus.nix         Daemon, preseed (bridge, pool, profil), écoute loopback uniquement
 hosts/homelab-01/backup.nix        Sauvegardes : timers systemd (snapshot horaire + export full quotidien) et CLI nixlab-vault-backup
 hosts/homelab-01/health.nix       Santé : CLI nixlab-health, timers léger (15 min) et approfondi (hebdomadaire), verrou flock, outils hôtes de sonde
+hosts/homelab-01/notify.nix       Notifications Telegram : CLI nixlab-notify, unité sandboxée OnFailure, cooldown persistant
 hosts/homelab-01/tailscale.nix     Tailscale optionnel : client simple, autoconnexion par fichier de clé, sans routing features
 containers/base/configuration.nix  Modèle d'image minimal (DHCP)
 containers/vaultwarden/configuration.nix  Vaultwarden :8222, réseau statique, nftables (22/8222 depuis la passerelle)
@@ -454,12 +488,14 @@ scripts/deploy.sh                  Orchestration : host image instances secrets 
 scripts/cleanup.sh                 Nettoyage : temporaires, générations NixOS (garde courant + précédent), images Incus sans alias/non utilisées
 scripts/backup.sh                  CLI nixlab-vault-backup : snapshot froid, export-daily vers cibles déclarées, check-remote, drill, restore, restore-archive, list
 scripts/health.sh                  Sondes partagées verify/nixlab-health (services, Incus, endpoints/TLS, capacité, sauvegardes, --deep)
-scripts/setup.ps1                  Parcours PowerShell de préparation + déploiement complet (clé publique destinataire, backup.conf, tailscale.authkey ; normalise en LF tous les fichiers transférés)
+scripts/notify.sh                  Envoi Telegram des échecs d'unités (cycle d'alerte, anti-spam par unité, jeton hors argv)
+scripts/setup.ps1                  Parcours PowerShell de préparation + déploiement complet (clé publique destinataire, backup.conf, tailscale.authkey, telegram.env optionnels ; normalise en LF tous les fichiers transférés)
 scripts/bootstrap-windows.ps1      Bootstrap Windows : clone distant (dirname quoté), clé Ed25519, ajout sûr dans authorized_keys (saut de ligne), alias ssh nixlab
 scripts/provision-ssh.sh           Provisionnement des paramètres SSH et de la clé publique
 secrets/caddy.env.example          Exemple sans secret du token DNS Caddy
 secrets/backup.conf.example        Gabarit INI unique : blocs [nom] (rclone + path + day ; pass en clair ; LAN actif, exemple kDrive WebDAV commenté avec mot de passe d'application)
 secrets/tailscale.authkey.example  Gabarit de clé d'authentification Tailscale (le fichier réel secrets/tailscale.authkey est ignoré Git)
+secrets/telegram.env.example       Gabarit Telegram : TELEGRAM_BOT_TOKEN et TELEGRAM_CHAT_ID (secrets/telegram.env ignoré Git)
 .ssh/connections.conf.example      Modèle des paramètres SSH locaux (ignoré par Git)
 quality/                           Dossier local ignoré Git — exclu de l'analyse agent (§2) sauf demande explicite
 reference_docs/                    Dossier local ignoré Git — exclu de l'analyse agent (§2) sauf demande explicite
@@ -491,7 +527,7 @@ n'ajoute pas d'étape séparée.
 
 | Étape | Effet | Préconditions |
 | --- | --- | --- |
-| `host` | Vérifie `/etc/nixos/hardware-configuration.nix` et le génère via `nixos-generate-config` s'il manque (jamais copié dans le dépôt ; échec s'il reste absent), applique la config NixOS de l'hôte (`nixos-rebuild` : SSH, pare-feu nftables, Caddy/TLS, Incus, Tailscale), installe `/etc/nixlab/caddy.env` (0600), `/etc/nixlab/age-recipient.pub` (0644, clé **publique** SSH de l'opérateur depuis `~/.config/nixlab/backup-recipient.pub` ou `NIXLAB_OPERATOR_PUBLIC_KEY_FILE`), `/etc/nixlab/backup.conf` (0640 root:wheel, cibles + rclone) s'il existe et `/etc/nixlab/tailscale.authkey` (0600 root, clé brute sur une ligne) s'il existe, depuis `~/.config/nixlab/`. Si la clé Tailscale est présente, démarre `tailscaled`, `tailscaled-autoconnect.service` et `tailscaled-set.service` (nom `nixlab`, Tailscale SSH `--ssh`), puis exige `BackendState=Running` (bloquant, attente 120 s max) et avertit si l'IPv4 Tailscale diffère de `100.64.2.254` ; sans clé, ne touche pas à Tailscale | `nixos-generate-config` et `nixos-rebuild` sur l'hôte ; `secrets/caddy.env` présent sur le poste ; sudo via tty ; fichiers de sauvegarde et clé Tailscale optionnels |
+| `host` | Vérifie `/etc/nixos/hardware-configuration.nix` et le génère via `nixos-generate-config` s'il manque (jamais copié dans le dépôt ; échec s'il reste absent), applique la config NixOS de l'hôte (`nixos-rebuild` : SSH, pare-feu nftables, Caddy/TLS, Incus, Tailscale, notifications Telegram), installe `/etc/nixlab/caddy.env` (0600), `/etc/nixlab/age-recipient.pub` (0644, clé **publique** SSH de l'opérateur depuis `~/.config/nixlab/backup-recipient.pub` ou `NIXLAB_OPERATOR_PUBLIC_KEY_FILE`), `/etc/nixlab/backup.conf` (0640 root:wheel, cibles + rclone) s'il existe, `/etc/nixlab/tailscale.authkey` (0600 root, clé brute sur une ligne) s'il existe et `/etc/nixlab/telegram.env` (0600 root, atomique, jeton BotFather + chat_id validés) s'il existe, depuis `~/.config/nixlab/`. Si la clé Tailscale est présente, démarre `tailscaled`, `tailscaled-autoconnect.service` et `tailscaled-set.service` (nom `nixlab`, Tailscale SSH `--ssh`), puis exige `BackendState=Running` (bloquant, attente 120 s max) et avertit si l'IPv4 Tailscale diffère de `100.64.2.254` ; sans clé, ne touche pas à Tailscale | `nixos-generate-config` et `nixos-rebuild` sur l'hôte ; `secrets/caddy.env` présent sur le poste ; sudo via tty ; fichiers de sauvegarde, clé Tailscale et `telegram.env` optionnels |
 | `image` | Build tarball de `nixlab-base` (qui inclut `modules/container-base.nix`), compare SHA-256 avec l'image Incus, extrait `rootfs/` + import si changé | Nix sur l'hôte ; import = euid root (sudo) |
 | `instances` | Crée `vault-01` + volume `nixlab-vaultwarden` monté sur `/var/lib/vaultwarden` | Image `nixlab-nixos` importée |
 | `secrets` | Génère `ADMIN_TOKEN` aléatoire sur l'hôte (`~/.config/nixlab/vaultwarden.env`, 0600) et le pousse dans l'instance (0600) | Instance démarrée |
@@ -580,6 +616,10 @@ Sous-commandes : `snapshot`, `list`, `export-daily`, `check-remote`, `drill [sna
 Le détail des sondes, de la grâce et des codes de retour est en §4. Contrat
 d'exploitation :
 
+(Convocation Telegram : voir §4 « Notifications Telegram » ; unité template
+`nixlab-notify@.service`, test manuel `sudo nixlab-notify --test`, état
+`/var/lib/nixlab-notify/notify-state.env`, secret `/etc/nixlab/telegram.env`.)
+
 - `sudo nixlab-health` (ou `scripts/health.sh` depuis le clone) exécute le
   contrôle léger à la demande ; `sudo nixlab-health --deep` ajoute le drill
   SQLite (`nixlab-vault-backup drill`) et `check-remote`. Chaque invocation
@@ -622,6 +662,7 @@ d'exploitation :
 | Destinataire age (clé publique SSH opérateur, ou clé age1…) | Clé SSH du poste | `setup.ps1` copie la clé publique dans `~/.config/nixlab/backup-recipient.pub` → `/etc/nixlab/age-recipient.pub` (0644) par `deploy.sh host` (ou `NIXLAB_OPERATOR_PUBLIC_KEY_FILE` du clone) | Jamais dans Git ; fichier de destinataires age standard (clé SSH ou `age1…` par ligne) |
 | Clé privée de connexion SSH de l'opérateur (ou clé age dédiée) | `bootstrap-windows.ps1` (clé SSH du poste) | Poste opérateur + gestionnaire de mots de passe (escrow) ; **jamais sur l'hôte** | Une seule clé privée contrôle l'accès SSH et le déchiffrement des archives (`age -d -i <clé privée SSH>`) ; indispensable au PRA ; `age` n'utilise pas ssh-agent (fournir le fichier de clé privée) |
 | Clé d'authentification Tailscale (optionnelle) | Console d'administration Tailscale (clé pré-autorisée, réutilisable de préférence) | `secrets/tailscale.authkey` (ignoré Git, gabarit `secrets/tailscale.authkey.example`) → `~/.config/nixlab/tailscale.authkey` (0600, hôte) → `/etc/nixlab/tailscale.authkey` (0600 root, `deploy.sh host`/`tailscale`) | Une seule ligne brute `tskey-auth-…` ; jamais dans Git, le store Nix ni les journaux ; lue par `tailscaled-autoconnect.service` uniquement lors de l'enregistrement, pas à chaque connexion |
+| Jeton du bot Telegram d'alertes et `chat_id` (optionnels) | BotFather et conversation privée avec le bot | `secrets/telegram.env` (ignoré Git, gabarit `secrets/telegram.env.example`) → `~/.config/nixlab/telegram.env` (0600, hôte) → `/etc/nixlab/telegram.env` (0600 root, `deploy.sh host`, atomique) | Deux lignes `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` sans placeholder ; jamais dans Git, le store Nix ni les journaux ; l'unité reçoit une copie via `LoadCredential`, le script transmet l'URL à `curl` par `--config` sur descripteur (jamais en argument) |
 
 - **Clé SSH opérateur réutilisée** : `age` supporte les clés SSH (`ssh-ed25519`,
   `ssh-rsa`) — chiffrement avec la clé publique, déchiffrement avec la clé privée.
@@ -664,6 +705,13 @@ d'exploitation :
   Tailscale reste simplement non connecté.
 - Le service Vaultwarden charge `/etc/nixlab/vaultwarden.env` ; des tmpfiles créent
   le fichier vide à permissions restreintes avant le démarrage.
+- État des notifications Telegram : `/var/lib/nixlab-notify/notify-state.env`
+  (0600, `StateDirectory` géré par systemd pour `DynamicUser`), contient
+  `LAST_SENT_<UNITÉ>=<epoch>` par unité ; mis à jour atomiquement via fichier
+  temporaire + `mv`, sous le verrou `/var/lib/nixlab-notify/notify.lock` ; non secret.
+  `/etc/nixlab/telegram.env` n'est pas créé par tmpfiles : sans lui, l'unité
+  `nixlab-notify@` est sautée par `ConditionFileNotEmpty` ; rotater = remplacer
+  le fichier dans `~/.config/nixlab/` sur l'hôte puis `deploy.sh host`.
 - Ne jamais committer les fichiers secrets ignorés, ne jamais les afficher dans les
   journaux ni les incorporer au store Nix. `.ssh/connections.conf` : local uniquement.
 
@@ -709,10 +757,15 @@ d'exploitation :
    le Manager puis le révoquer s'il devient inutile. Ajout/modification/
    suppression : éditer `~/.config/nixlab/backup.conf` sur l'hôte puis
    `deploy.sh host` (§4, §8).
+6. (Optionnel) Alertes Telegram : créer un bot dédié via `@BotFather`, envoyer
+   `/start` en conversation privée avec lui, récupérer le `chat_id` numérique,
+   copier `secrets/telegram.env.example` vers `secrets/telegram.env` et y placer
+   `TELEGRAM_BOT_TOKEN` et `TELEGRAM_CHAT_ID` (aucun placeholder). Sans ce
+   fichier, les alertes Telegram sont simplement désactivées.
 
 `.\scripts\setup.ps1` exécute le parcours complet : bootstrap Windows, transfert
 de `connections.conf`, de la clé publique opérateur, de `caddy.env` et, s'il
-existent, `backup.conf` et `tailscale.authkey` dans `~/.nixlab-setup` (0700,
+existent, `backup.conf`, `tailscale.authkey` et `telegram.env` dans `~/.nixlab-setup` (0700,
 umask 077). Tous ces fichiers texte sont normalisés en LF (`sed 's/\r$//'`) avant
 leur `install` (modes 600/644), puis `bootstrap-host.sh` et `deploy.sh all` sont
 lancés sur l'hôte.
@@ -767,6 +820,29 @@ systemctl list-timers 'nixlab-health*'          # ticks 15 min + approfondi hebd
   la restauration locale (drill) et interroge les cibles distantes ; il ne
   remplace pas le drill de restauration hors site avec la clé privée de
   l'opérateur (`restore-archive`).
+
+### Notifications Telegram (optionnelles, hors chatbot)
+
+```bash
+sudo nixlab-notify --test                                  # message de test (sans état)
+systemctl list-units 'nixlab-notify@*'                     # instances récentes
+journalctl -u 'nixlab-notify@*'                            # diagnostic d'envoi
+systemctl cat nixlab-notify@.service                       # captures OnFailure=
+```
+
+- Un échec (`exit-code`, `signal`, timeout) des unités `nixlab-health`,
+  `nixlab-health-deep`, `nixlab-vault-snapshot` ou `nixlab-vault-export` lance
+  automatiquement `nixlab-notify@<unité>.service` via leur `OnFailure=` ; cette
+  unité de notification n'a pas de `OnFailure` (pas de boucle). Le code santé `2`
+  (avertissement) déclenche aussi l'alerte.
+- Sans `/etc/nixlab/telegram.env` (ou s'il est vide), l'unité est sautée par
+  `ConditionFileNotEmpty` : aucun échec. Un message peut être renvoyé au
+  maximum toutes les 6 h par unité (`nixlab.notify.cooldownSeconds`) ; un échec
+  d'envoi n'est pas mémorisé et sera retenté au prochain échec. Aucun message de
+  rétablissement en v1.
+- Telegram est un service cloud : les messages quittent le tailnet ; ils ne
+  contiennent que hôte, unité, résultat, statut et heure (jamais de secret ni de
+  journal). Une panne de Telegram ou de l'hôte empêche toute alerte.
 
 ### Tailscale (optionnel, au setup ou plus tard)
 
@@ -1022,9 +1098,11 @@ l'étape `deploy.sh` correspondante pour reconstruire l'état sain depuis le dé
    tests négatifs Incus (loopback `incusd`, `403` bridge), de `/alive`
    (base SQLite), des seuils disque, de l'expiration TLS, de la destination du
    `301` et de la grâce d'absence de sauvegarde devenue bloquante ; timer léger
-   15 min, approfondi hebdomadaire (`drill` + `check-remote`). Reste ouvert :
-   notifications `ntfy`, sonde externe, site IP par CA interne, et téléchargement/
-   vérification complète d'une archive distante.
+    15 min, approfondi hebdomadaire (`drill` + `check-remote`). Reste ouvert :
+    sonde externe, site IP par CA interne, et téléchargement/vérification
+    complète d'une archive distante. Les notifications Telegram (hôte,
+    hors chatbot) sont résolues par `scripts/notify.sh` et
+    `hosts/homelab-01/notify.nix` ; ntfy n'est pas utilisé.
 
 ### Pièges rencontrés au déploiement réel (leçons à ne pas réapprendre)
 
@@ -1296,6 +1374,17 @@ sudo nixlab-vault-backup drill                        # PRAGMA integrity_check=o
 sudo systemctl start nixlab-vault-export.service      # puis vérifier chaque cible + sha256
 sudo nixlab-vault-backup restore-archive <cible> <clé-privée-SSH|age>   # drill hors site (SHA-256 + SQLite)
 systemctl list-timers 'nixlab-vault-*'
+```
+
+Contrôles Telegram sur l'hôte (une fois `/etc/nixlab/telegram.env` installé) :
+
+```bash
+sudo nixlab-notify --test                                   # message reçu sur le téléphone
+systemctl cat nixlab-notify@.service | grep -E 'OnFailure|LoadCredential|DynamicUser'
+systemctl cat nixlab-health.service nixlab-vault-export.service | grep 'OnFailure='
+# attendu : OnFailure=nixlab-notify@%n.service sur les quatre unités surveillées
+sudo systemd-run --wait -p OnFailure=nixlab-notify@nixlab-test.service -p ExecStart=/bin/false nixlab-test.service
+# attendu : instance nixlab-notify@… lancée ; journalctl -u 'nixlab-notify@*'
 ```
 
 Pour un changement localisé, valider d'abord la seule configuration ou étape
