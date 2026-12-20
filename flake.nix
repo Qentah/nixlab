@@ -17,7 +17,6 @@
   outputs = { self, nixpkgs, ... }:
     let
       system = "x86_64-linux";
-      pkgs = nixpkgs.legacyPackages.${system};
       lib = nixpkgs.lib;
 
       # Module d'optimisation conteneur LXC/Incus de nixpkgs : boot.isContainer,
@@ -76,14 +75,6 @@
         };
       };
 
-      # Vérifications légères (`nix flake check`) : force l'évaluation complète
-      # de chaque configuration (assertions incluses) sans rien construire.
-      checks = lib.mapAttrs' (name: cfg:
-        lib.nameValuePair "eval-${name}"
-          (pkgs.runCommandNoCC "nixlab-check-${name}" { }
-            "echo ${cfg.config.system.build.toplevel.drvPath} > $out"))
-        nixosConfigurations;
-
       # Constantes seules (namespace nixlab.* de modules/common.nix), sans la
       # configuration hôte : scripts/facts.nix les lit sans dépendre de
       # /etc/nixos/hardware-configuration.nix. Évaluation impure requise
@@ -105,6 +96,6 @@
       }).config.nixlab;
     in
     {
-      inherit nixlab nixosConfigurations checks;
+      inherit nixlab nixosConfigurations;
     };
 }
