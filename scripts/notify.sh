@@ -198,6 +198,12 @@ _notify_unit_label() { # _notify_unit_label <unité> → libellé HTML lisible
     nixlab-health-deep.service) printf '🔬 <b>Santé · contrôle approfondi</b>' ;;
     nixlab-vault-snapshot.service) printf '💾 <b>Sauvegarde · snapshot local</b>' ;;
     nixlab-vault-export.service) printf '☁️ <b>Sauvegarde · export hors site</b>' ;;
+    nixlab-schedule-watchdog.service) printf '🐕 <b>Surveillance · tâches planifiées</b>' ;;
+    nixlab-health.timer) printf '⏰ <b>Minuterie · santé contrôle léger</b>' ;;
+    nixlab-health-deep.timer) printf '⏰ <b>Minuterie · santé contrôle approfondi</b>' ;;
+    nixlab-vault-snapshot.timer) printf '⏰ <b>Minuterie · snapshot local</b>' ;;
+    nixlab-vault-export.timer) printf '⏰ <b>Minuterie · export hors site</b>' ;;
+    nixlab-schedule-watchdog.timer) printf '⏰ <b>Minuterie · surveillance des tâches</b>' ;;
     nixlab-*-simulation.service) printf '🧪 <b>Simulation d’alerte</b>' ;;
     *) printf '🔔 <b>Unité systemd</b>' ;;
   esac
@@ -226,9 +232,22 @@ _notify_result_label() { # _notify_result_label <result> <statut> <unité>
   esac
 }
 
+# Unité déclencheuse (minuterie) d'un service en échec, si elle est connue.
+_notify_trigger_unit() { # _notify_trigger_unit <unité>
+  local raw token
+  raw="$(systemctl show -p TriggeredBy --value "$1" 2>/dev/null || true)"
+  for token in $raw; do
+    if [[ "$token" =~ ^[A-Za-z0-9][A-Za-z0-9_.@:-]*$ ]] && [ "${#token}" -le 200 ]; then
+      printf '%s' "$token"
+      return 0
+    fi
+  done
+  return 0
+}
+
 # Extrait au plus deux lignes d'erreur/avertissement émises par nos propres
-# scripts ([health]/[backup]) pour l'invocation en échec. Aucun journal brut
-# n'est envoyé, et l'absence d'accès au journal est silencieuse.
+# scripts ([health]/[backup]/[watchdog]) pour l'invocation en échec. Aucun
+# journal brut n'est envoyé, et l'absence d'accès au journal est silencieuse.
 _notify_journal_detail() { # _notify_journal_detail <unité>
   local unit="$1" inv journal
   command -v journalctl >/dev/null 2>&1 || return 0
@@ -298,7 +317,7 @@ _notify_send_telegram() { # _notify_send_telegram <message>
 
 nixlab_notify_main() {
   local mode="${1:-}" unit="" host message state_key now_epoch last elapsed result status
-  local host_html unit_html unit_label result_label detail detail_block="" detail_line icon title
+  local host_html unit_html unit_label result_label detail detail_line icon title trigger trigger_html
 
   if [ "$#" -eq 0 ]; then
     usage >&2
@@ -368,17 +387,27 @@ nixlab_notify_main() {
     icon="⚠️"
     title="avertissement"
   fi
+  message="$(printf '%s <b>NixLab · %s</b> · %s\n\n%s\n%s · <code>%s</code>' \
+    "$icon" "$title" "$host_html" "$unit_label" "$result_label" "$unit_html")"
+  message+=$'\n'
+  trigger="$(_notify_trigger_unit "$unit")"
+  if [ -n "$trigger" ]; then
+    trigger_html="$(_notify_html_escape "$trigger")"
+    message+="$(printf '⏰ Planification : <code>%s</code>' "$trigger_html")"$'\n'
+  fi
+  if [[ "$unit" == *.timer ]]; then
+    message+=$'\n💡 <b>Minuterie en échec : les exécutions planifiées peuvent ne plus être déclenchées.</b>\n'
+  fi
   detail="$(_notify_journal_detail "$unit")"
   if [ -n "$detail" ]; then
-    detail_block=$'\n📝 <b>Détail</b>\n'
+    message+=$'\n📝 <b>Détail</b>\n'
     while IFS= read -r detail_line; do
       [ -n "$detail_line" ] || continue
-      detail_block+="• $(_notify_html_escape "$detail_line")"$'\n'
+      message+="• $(_notify_html_escape "$detail_line")"$'\n'
     done <<< "$detail"
   fi
-  message="$(printf '%s <b>NixLab · %s</b> · %s\n\n%s\n%s · <code>%s</code>\n%s\n🕒 %s\n🔎 <code>journalctl -u %s -n 30</code>' \
-    "$icon" "$title" "$host_html" "$unit_label" "$result_label" "$unit_html" \
-    "$detail_block" "$(date '+%d/%m/%Y à %H:%M:%S %Z')" "$unit_html")"
+  message+="$(printf '\n🕒 %s\n🔎 <code>journalctl -u %s -n 30</code>' \
+    "$(date '+%d/%m/%Y à %H:%M:%S %Z')" "$unit_html")"
 
   if ! _notify_send_telegram "$message"; then
     _notify_lock_release

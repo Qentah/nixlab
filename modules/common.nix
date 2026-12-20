@@ -205,6 +205,36 @@ in
           exécutions simultanées sont de toute façon sérialisées par flock).
         '';
       };
+      lightMaxAgeSeconds = lib.mkOption {
+        type = lib.types.int;
+        default = 2700;
+        description = ''
+          Âge maximal toléré (secondes) depuis le dernier déclenchement du
+          contrôle léger (défaut : 45 min, soit trois ticks de 15 min). Au-delà,
+          la surveillance des tâches planifiées signale que la minuterie ne
+          s'exécute plus comme prévu. À augmenter si `schedule` est ralenti.
+        '';
+      };
+      deepMaxAgeSeconds = lib.mkOption {
+        type = lib.types.int;
+        default = 648000;
+        description = ''
+          Âge maximal toléré (secondes) depuis le dernier contrôle approfondi
+          réussi ou son dernier déclenchement (défaut : 7,5 jours pour une
+          planification hebdomadaire). Au-delà, la surveillance ou le contrôle
+          léger signale l'absence de la tâche. À augmenter si `deepSchedule`
+          est ralenti.
+        '';
+      };
+      watchdogMaxAgeSeconds = lib.mkOption {
+        type = lib.types.int;
+        default = 1200;
+        description = ''
+          Âge maximal toléré (secondes) depuis le dernier déclenchement de la
+          minuterie de surveillance des tâches planifiées (défaut : 20 min
+          pour un passage toutes les 5 min).
+        '';
+      };
       diskWarnPercent = lib.mkOption {
         type = lib.types.int;
         default = 80;
@@ -276,6 +306,11 @@ in
       {
         assertion = cfg.health.tlsWarnDays >= 1;
         message = "nixlab.health.tlsWarnDays doit être un entier positif.";
+      }
+      {
+        assertion = cfg.health.lightMaxAgeSeconds >= 1 && cfg.health.deepMaxAgeSeconds >= 1
+          && cfg.health.watchdogMaxAgeSeconds >= 1;
+        message = "nixlab.health.lightMaxAgeSeconds, deepMaxAgeSeconds et watchdogMaxAgeSeconds doivent être des entiers positifs.";
       }
       {
         assertion = cfg.notify.cooldownSeconds >= 0;

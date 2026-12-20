@@ -240,8 +240,9 @@ _health_missing_clear() { # _health_missing_clear <clé>
   fi
 }
 
-_health_check_missing() { # _health_check_missing <clé> <libellé> <max_age_s>
-  local key="$1" label="$2" max_age="$3" since now age remaining
+_health_check_missing() { # _health_check_missing <clé> <libellé> <max_age_s> [<indice>]
+  local key="$1" label="$2" max_age="$3" hint="${4:-vérifier la minuterie et les journaux de sauvegarde}"
+  local since now age remaining
   since="$(_health_missing_get "$key")"
   now="$(date -u +%s)"
   if [ -z "$since" ]; then
@@ -256,7 +257,7 @@ _health_check_missing() { # _health_check_missing <clé> <libellé> <max_age_s>
   fi
   age=$((now - since))
   if [ "$age" -gt "$max_age" ]; then
-    die "aucun $label enregistré depuis ${age}s (seuil ${max_age}s, absence observée depuis $since) — vérifier la minuterie et les journaux de sauvegarde"
+    die "aucun $label enregistré depuis ${age}s (seuil ${max_age}s, absence observée depuis $since) — ${hint}"
   fi
   remaining=$((max_age - age))
   log "aucun $label enregistré : encore dans la grâce (${remaining}s restants)"
@@ -493,23 +494,104 @@ health_check_capacity() {
 }
 
 # ----------------------------------------------------------------------------
+# Tâches planifiées : minuteries actives, déclenchements récents, watchdog
+# ----------------------------------------------------------------------------
+
+# Époque de la dernière activité observable de la minuterie : dernier
+# déclenchement s'il est plus récent, sinon l'activation (grâce naturelle
+# d'un déploiement neuf ou d'un redémarrage avant le premier créneau).
+_health_timer_epoch() { # _health_timer_epoch <minuterie.timer>
+  local timer="$1" last active
+  last="$(systemctl show "$timer" -p LastTriggerUSec --value --timestamp=unix 2>/dev/null || true)"
+  active="$(systemctl show "$timer" -p ActiveEnterTimestamp --value --timestamp=unix 2>/dev/null || true)"
+  last="${last#@}"
+  active="${active#@}"
+  case "$last" in ''|*[!0-9]*) last="" ;; esac
+  case "$active" in ''|*[!0-9]*) active=0 ;; esac
+  if [ -n "$last" ] && [ "$last" -ge "$active" ]; then
+    printf '%s' "$last"
+  else
+    printf '%s' "$active"
+  fi
+}
+
+_health_timer_fresh() { # _health_timer_fresh <minuterie.timer> <max_age_s> <libellé>
+  local timer="$1" max_age="$2" label="$3" now epoch age
+  now="$(date -u +%s)"
+  epoch="$(_health_timer_epoch "$timer")"
+  if [ -z "$epoch" ] || [ "$epoch" -eq 0 ]; then
+    die "minuterie $timer : aucun déclenchement ni activation lisible — la tâche « $label » ne s'exécute pas comme prévu (systemctl status $timer)"
+  fi
+  age=$((now - epoch))
+  [ "$age" -ge 0 ] || age=0
+  if [ "$age" -gt "$max_age" ]; then
+    die "minuterie $timer sans dernière activité depuis ${age}s (seuil ${max_age}s) : la tâche « $label » ne s'exécute plus comme prévu — voir systemctl status $timer et journalctl -u $timer"
+  fi
+  log "OK : minuterie $timer active, dernière activité il y a ${age}s (seuil ${max_age}s)"
+}
+
+health_check_scheduled_tasks() { # [deep_en_cours=0|1]
+  local deep_run="${1:-0}" timer unit epoch now age
+  local -a timers=(
+    nixlab-health.timer
+    nixlab-health-deep.timer
+    nixlab-vault-snapshot.timer
+    nixlab-vault-export.timer
+    nixlab-schedule-watchdog.timer
+  )
+  require_cmd systemctl
+  require_cmd date
+  log "tâches planifiées : minuteries actives, déclenchements récents et surveillance…"
+
+  # Toutes les minuteries (santé, sauvegardes, surveillance) doivent être
+  # actives : une minuterie arrêtée/désactivée ne déclenche plus rien et
+  # n'émet aucun OnFailure.
+  for timer in "${timers[@]}"; do
+    if ! systemctl is-active --quiet "$timer"; then
+      die "minuterie planifiée inactive ou en échec : $timer — les exécutions planifiées ne seront plus lancées (voir systemctl status $timer)"
+    fi
+  done
+  for unit in nixlab-health-deep.service nixlab-vault-snapshot.service nixlab-vault-export.service; do
+    if systemctl is-failed --quiet "$unit"; then
+      die "dernière exécution planifiée en échec : $unit (journalctl -u $unit)"
+    fi
+  done
+
+  # Déclenchements récents des contrôles de santé et de la surveillance. Les
+  # sauvegardes sont vérifiées plus finement par leur état de succès
+  # (health_check_backup_freshness) ; le watchdog les surveille aussi.
+  _health_timer_fresh nixlab-health.timer "$MAX_LIGHT_AGE" "contrôle léger de santé"
+  _health_timer_fresh nixlab-health-deep.timer "$MAX_DEEP_AGE" "contrôle approfondi de santé"
+  _health_timer_fresh nixlab-schedule-watchdog.timer "$MAX_WATCHDOG_AGE" "surveillance des tâches planifiées"
+
+  # Le contrôle approfondi doit déjà avoir réussi récemment. Pendant son
+  # exécution, on saute ce contrôle : il ne pourrait qu'échouer sur son propre
+  # retard avant d'avoir eu la possibilité de réussir et d'être enregistré.
+  [ "$deep_run" -eq 0 ] || return 0
+  epoch="$(_health_key_value "$NIXLAB_HEALTH_STATE_FILE" LAST_DEEP_OK_EPOCH)"
+  if [ -n "$epoch" ]; then
+    [[ "$epoch" =~ ^[0-9]+$ ]] \
+      || die "horodatage LAST_DEEP_OK_EPOCH invalide dans $NIXLAB_HEALTH_STATE_FILE : « $epoch »"
+    now="$(date -u +%s)"
+    age=$((now - epoch))
+    [ "$age" -le "$MAX_DEEP_AGE" ] \
+      || die "dernier contrôle approfondi réussi trop ancien (${age}s > ${MAX_DEEP_AGE}s) : vérifier nixlab-health-deep.timer et journalctl -u nixlab-health-deep"
+    _health_missing_clear MISSING_DEEP_OK_SINCE
+    log "OK : dernier contrôle approfondi réussi il y a ${age}s"
+  else
+    _health_check_missing MISSING_DEEP_OK_SINCE "contrôle approfondi réussi" "$MAX_DEEP_AGE" \
+      "vérifier nixlab-health-deep.timer et journalctl -u nixlab-health-deep"
+  fi
+}
+
+# ----------------------------------------------------------------------------
 # Sauvegardes : minuteries, fraîcheur et absence prolongée
 # ----------------------------------------------------------------------------
 
 health_check_backup_freshness() {
   require_cmd awk
   require_cmd grep
-  log "sauvegardes Vaultwarden : contrôles bloquants (minuteries, fraîcheur, absence prolongée)…"
-  local unit
-  for unit in nixlab-vault-snapshot.timer nixlab-vault-export.timer; do
-    systemctl is-active --quiet "$unit" \
-      || die "minuterie de sauvegarde inactive : $unit"
-  done
-  for unit in nixlab-vault-snapshot.service nixlab-vault-export.service; do
-    if systemctl is-failed --quiet "$unit"; then
-      die "dernière exécution en échec : $unit (journalctl -u $unit)"
-    fi
-  done
+  log "sauvegardes Vaultwarden : fraîcheur et absence prolongée (minuteries contrôlées avec les tâches planifiées)…"
 
   local state_file="$NIXLAB_BACKUP_STATE_FILE"
   local conf_file="$NIXLAB_BACKUP_CONF_FILE"
@@ -619,12 +701,17 @@ nixlab_health_main() {
     log "contrôle de santé NixLab léger…"
   fi
   health_check_services
+  health_check_scheduled_tasks "$deep"
   health_check_incus_exposure
   health_check_endpoints
   health_check_capacity
   health_check_backup_freshness
   if [ "$deep" -eq 1 ]; then
     health_check_deep
+  fi
+  if [ "$HEALTH_WARNINGS" -eq 0 ] && [ "$deep" -eq 1 ]; then
+    _health_state_set LAST_DEEP_OK_EPOCH "$(date -u +%s)"
+    _health_missing_clear MISSING_DEEP_OK_SINCE
   fi
   health_lock_release
 

@@ -13,6 +13,7 @@ in
     ./incus.nix
     ./backup.nix
     ./health.nix
+    ./watchdog.nix
     ./notify.nix
     ./tailscale.nix
   ];

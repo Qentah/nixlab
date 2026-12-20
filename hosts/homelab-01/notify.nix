@@ -96,4 +96,13 @@ in
   systemd.services.nixlab-health-deep.unitConfig.OnFailure = "nixlab-notify@%n.service";
   systemd.services.nixlab-vault-snapshot.unitConfig.OnFailure = "nixlab-notify@%n.service";
   systemd.services.nixlab-vault-export.unitConfig.OnFailure = "nixlab-notify@%n.service";
+  systemd.services.nixlab-schedule-watchdog.unitConfig.OnFailure = "nixlab-notify@%n.service";
+
+  # Les minuteries elles-mêmes peuvent échouer (déclenchement impossible) :
+  # même mécanisme, avec un libellé « minuterie » dans le message.
+  systemd.timers.nixlab-health.unitConfig.OnFailure = "nixlab-notify@%n.service";
+  systemd.timers.nixlab-health-deep.unitConfig.OnFailure = "nixlab-notify@%n.service";
+  systemd.timers.nixlab-vault-snapshot.unitConfig.OnFailure = "nixlab-notify@%n.service";
+  systemd.timers.nixlab-vault-export.unitConfig.OnFailure = "nixlab-notify@%n.service";
+  systemd.timers.nixlab-schedule-watchdog.unitConfig.OnFailure = "nixlab-notify@%n.service";
 }

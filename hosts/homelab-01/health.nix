@@ -55,6 +55,9 @@ let
     export INCUS_PUBLIC_URL=${lib.escapeShellArg "https://incus.${cfg.baseDomain}:${toString cfg.incusPublicPort}"}
     export MAX_SNAPSHOT_AGE=${toString cfg.backup.maxSnapshotAgeSeconds}
     export MAX_ARCHIVE_AGE=${toString cfg.backup.maxArchiveAgeSeconds}
+    export MAX_LIGHT_AGE=${toString cfg.health.lightMaxAgeSeconds}
+    export MAX_DEEP_AGE=${toString cfg.health.deepMaxAgeSeconds}
+    export MAX_WATCHDOG_AGE=${toString cfg.health.watchdogMaxAgeSeconds}
     export DISK_WARN_PERCENT=${toString cfg.health.diskWarnPercent}
     export DISK_CRITICAL_PERCENT=${toString cfg.health.diskCriticalPercent}
     export TLS_WARN_DAYS=${toString cfg.health.tlsWarnDays}

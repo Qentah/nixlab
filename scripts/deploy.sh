@@ -485,7 +485,9 @@ step_verify() {
   health_check_endpoints
   # Capacité du système de fichiers hôte et du pool Incus (seuils nixlab.health).
   health_check_capacity
-  # Minuteries, fraîcheur et absence prolongée des sauvegardes (grâce persistée).
+  # Tâches planifiées : minuteries actives, déclenchements récents et watchdog.
+  health_check_scheduled_tasks 0
+  # Fraîcheur et absence prolongée des sauvegardes (grâce persistée).
   health_check_backup_freshness
   health_lock_release
 
