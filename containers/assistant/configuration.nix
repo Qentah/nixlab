@@ -6,9 +6,13 @@
 #   session DSH persistante par message, et notifie les événements
 #   d'avertissement/erreur lus dans l'archive montée en lecture seule par
 #   l'hôte (/var/lib/nixlab-events).
-# - Le jeton Telegram et la clé OpenCode Go sont fournis par
+# - Le jeton Telegram, le chat_id et la clé OpenCode Go sont fournis par
 #   /etc/nixlab/assistant.env, fichier 0600 root poussé par deploy.sh avant le
-#   switch ; le jeton n'est pas transmis au processus DSH enfant.
+#   switch. Le script capture ces valeurs dans des variables shell non
+#   exportées puis les retire de l'environnement avant npm et les appels DSH ;
+#   OPENCODE_GO_API_KEY n'est transmise qu'au seul processus DSH. Le jeton
+#   Telegram n'est jamais passé en argument ni écrit dans un fichier temporaire
+#   lisible par DSH (configuration curl fournie via un descripteur).
 # - DSH est installé dans /var/lib/nixlab-assistant/dsh par npm, version
 #   épinglée (0.3.0-rc.4) : raccourci assumé pour éviter un build npmPackage
 #   lourd ; l'installation se fait au premier démarrage, puis est persistée.
@@ -127,6 +131,8 @@ in
     serviceConfig = {
       Type = "simple";
       ExecStart = "${assistantCli}/bin/nixlab-assistant";
+      # Secrets lus par systemd puis retirés de l'environnement par
+      # scripts/assistant.sh avant npm et DSH (voir en-tête du script).
       EnvironmentFile = "/etc/nixlab/assistant.env";
       User = "assistant";
       Group = "assistant";
