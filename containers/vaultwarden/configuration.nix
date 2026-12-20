@@ -6,7 +6,7 @@
 # créent par l'interface d'administration (invitation) ou, pour le bootstrap
 # initial, en activant temporairement SIGNUPS_ALLOWED = true le temps de créer
 # les comptes puis en redéployant `deploy.sh configs`.
-# Le module Vaultwarden est injecté par le flake (vaultwardenModule).
+# Le module Vaultwarden est fourni par nixpkgs (importé par module-list).
 { config, ... }:
 
 let
