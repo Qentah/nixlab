@@ -1,12 +1,15 @@
 { ... }:
 
+let
+  constants = import ./constants.nix;
+in
 {
   boot.loader.grub = {
     enable = true;
     device = "/dev/sda";
   };
 
-  networking.hostName = "nixlab";
+  networking.hostName = constants.hostname;
 
   networking.firewall = {
     enable = true;

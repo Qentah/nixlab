@@ -1,9 +1,10 @@
 { ... }:
 
 let
+  constants = import ../constants.nix;
   # Chaîne volontaire (pas un chemin Nix) : la clé brute reste hors du store
   # et est lue au runtime par tailscaled-autoconnect.
-  authKeyFile = "/home/admin/nixlab/secrets/tailscale.authkey";
+  authKeyFile = constants.tailscaleAuthKeyFile;
 in
 {
   services.tailscale = {
@@ -12,7 +13,7 @@ in
     openFirewall = true;
     useRoutingFeatures = "none";
     extraSetFlags = [
-      "--hostname=nixlab"
+      "--hostname=${constants.hostname}"
       "--ssh"
       "--accept-dns=true"
     ];
