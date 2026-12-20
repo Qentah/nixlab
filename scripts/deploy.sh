@@ -664,23 +664,29 @@ step_verify() {
   incus list
 
   # Assistant IA d'abord : l'installation DSH au premier démarrage (npm) peut
-  # prendre quelques minutes ; on attend que nixlab-assistant.service soit
-  # actif AVANT health_check_services, qui contrôle aussi ce service après
-  # fusion du lot 2. Le journal monté en lecture seule est vérifié au passage.
+  # prendre quelques minutes. Type=simple étant « active » dès le spawn, on
+  # exige aussi le marqueur state/ready (PID du service, écrit après DSH et
+  # l'initialisation de l'état) avant health_check_services, qui contrôle aussi
+  # ce service. Le journal monté en lecture seule est vérifié au passage.
   log "vérifie l'assistant $ASSISTANT_INSTANCE…"
   incus info "$ASSISTANT_INSTANCE" >/dev/null 2>&1 \
     || die "instance $ASSISTANT_INSTANCE absente (exécuter deploy.sh instances puis configs)"
-  local assistant_waited=0 assistant_active=0
+  local assistant_waited=0 assistant_active=0 assistant_pid ready_pid
   while [ "$assistant_waited" -lt 420 ]; do
-    if incus exec "$ASSISTANT_INSTANCE" -- systemctl is-active --quiet nixlab-assistant.service >/dev/null 2>&1; then
-      assistant_active=1
-      break
+    if incus exec "$ASSISTANT_INSTANCE" -- systemctl is-active --quiet nixlab-assistant.service 2>/dev/null; then
+      assistant_pid="$(incus exec "$ASSISTANT_INSTANCE" -- systemctl show -p MainPID --value nixlab-assistant.service 2>/dev/null | tr -d '[:space:]' || true)"
+      ready_pid="$(incus exec "$ASSISTANT_INSTANCE" -- cat /var/lib/nixlab-assistant/state/ready 2>/dev/null | tr -d '[:space:]' || true)"
+      if [ -n "$assistant_pid" ] && [ "$assistant_pid" != "0" ] \
+        && [ "$ready_pid" = "$assistant_pid" ]; then
+        assistant_active=1
+        break
+      fi
     fi
     sleep 3
     assistant_waited=$((assistant_waited + 3))
   done
   [ "$assistant_active" -eq 1 ] \
-    || die "nixlab-assistant.service n'est pas active dans $ASSISTANT_INSTANCE après ${assistant_waited}s — voir « incus exec $ASSISTANT_INSTANCE -- journalctl -u nixlab-assistant -n 80 »"
+    || die "nixlab-assistant.service n'est pas prêt dans $ASSISTANT_INSTANCE après ${assistant_waited}s (service actif et marqueur /var/lib/nixlab-assistant/state/ready au PID courant attendus) — voir « incus exec $ASSISTANT_INSTANCE -- journalctl -u nixlab-assistant -n 80 »"
   local events_archive="${EVENTS_DIR}/archive"
   incus exec "$ASSISTANT_INSTANCE" -- bash -c 'test -r "$1"' _ "$events_archive" >/dev/null 2>&1 \
     || die "l'archive $events_archive n'est pas lisible dans $ASSISTANT_INSTANCE (montage ou permissions)"
@@ -688,7 +694,7 @@ step_verify() {
   assistant_ro="$(incus config device get "$ASSISTANT_INSTANCE" events readonly 2>/dev/null || true)"
   [ "$assistant_ro" = "true" ] \
     || die "le montage events de $ASSISTANT_INSTANCE n'est pas en lecture seule (readonly=$assistant_ro)"
-  log "assistant actif, journal d'événements lisible et monté en lecture seule"
+  log "assistant prêt (DSH installé, état initialisé), journal d'événements lisible et monté en lecture seule"
 
   # Services (instance, Vaultwarden, Caddy, Tailscale si configuré, et
   # nixlab-assistant.service après fusion du lot 2).

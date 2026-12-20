@@ -555,6 +555,10 @@ nixlab_assistant_main() {
   _assistant_capture_secrets
   _assistant_validate_env
   _assistant_mkdirs
+  # Un marqueur « ready » ne vaut que pour le processus qui l'a écrit : il est
+  # retiré au démarrage (crash/restart ou nouvelle version DSH) puis réécrit
+  # avec le PID courant une fois DSH installé et l'état initialisé.
+  rm -f -- "$_STATE_DIR/ready"
   _assistant_install_templates
   _assistant_ensure_dsh
   export HOME="$_HOME_DIR" DSH_HOME="$_DSH_HOME"
@@ -564,6 +568,7 @@ nixlab_assistant_main() {
   _COOLDOWN_DIR="$_STATE_DIR/cooldowns"
   _ATTEMPTS_DIR="$_STATE_DIR/event-attempts"
   _init_event_cursor
+  _state_write "$_STATE_DIR/ready" "$$"
   trap '_typing_stop' EXIT
 
   log "assistant démarré : DSH ${_DSH_VERSION}, modèle beam-contributor (OpenCode Go), archive ${_ARCHIVE}, cooldown ${_COOLDOWN}s, backoff ${_EVENT_BACKOFF_BASE}s"

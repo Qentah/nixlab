@@ -51,8 +51,9 @@ redirection HTTP→HTTPS et site IP `tls internal`).
 4. `deploy.sh all` enchaîne `host` → `image` → `instances` → `secrets` →
    `configs` → `verify` ; le préflight des secrets requis par l'assistant a
    lieu avant toute mutation. `verify` prend le verrou `health.lock` (30 s max),
-   attend `nixlab-assistant.service` actif dans `assistant-01` (jusqu'à 420 s
-   au premier `npm install`), contrôle l'archive `${EVENTS_DIR}/archive`
+   attend que `nixlab-assistant.service` soit prêt dans `assistant-01` (actif
+   et marqueur `/var/lib/nixlab-assistant/state/ready` au PID courant, écrit
+   après l'installation DSH ; jusqu'à 420 s au premier `npm install`), contrôle l'archive `${EVENTS_DIR}/archive`
    lisible et le device `events` en `readonly=true`, puis exécute les sondes
    partagées (`EVENTS_DIR` = `nixlab.events.dir`, défaut
    `/var/lib/nixlab-events`). Une étape inconnue échoue avec un code non nul ;
@@ -150,7 +151,7 @@ est personnalisé).
 | TLS public invalide ou proche expiration | `curl -fsS --max-time 10 https://vault.nixlab.qenta.fr/alive` ; `curl -fsS --max-time 10 https://incus.nixlab.qenta.fr:8443/` (sans `-k`) ; `journalctl -u caddy -n 80 --no-pager` ; `sudo nixlab-health` | Chaîne et date valides sans `-k` ; expiration < `tlsWarnDays` (14 j) donne un avertissement (code 2). Vérifier le jeton Infomaniak dans `/etc/nixlab/caddy.env` et les logs ACME DNS-01. |
 | Refus SSH depuis le tailnet | `sudo tailscale status` ; `sudo tailscale status --json --peers=false \| jq -r .BackendState` ; `systemctl cat tailscaled-set.service \| grep -- --ssh` ; `ssh admin@nixlab` | `BackendState=Running` ; `--ssh` présent. Vérifier l'ACL `ssh` (`users: ["admin"]`) et les grants du port 22 dans la console Tailscale. |
 | Alertes Telegram absentes ou retardées | `systemctl status nixlab-event-relay` ; `incus exec assistant-01 -- systemctl status nixlab-assistant` ; `incus exec assistant-01 -- journalctl -u nixlab-assistant -n 120 --no-pager` ; `sudo ls -la /var/lib/nixlab-events/{inbox,archive,dead-letter}` | Relais et assistant actifs ; faits bruts dans `inbox/`, validés dans `archive/AAAA/MM/`. Seuls les kinds d'avertissement/erreur (`*.failed`, `*.warning`, `*.warn`, `*.error`, `*.critical`, `*.alerte`) sont notifiés ; les `*.ok` restent silencieux ; backoff 1/5/15 min puis 1 h, sans abandon (§4.2). |
-| `verify` échoue sur l'assistant ou son archive | `incus exec assistant-01 -- systemctl status nixlab-assistant` ; `incus exec assistant-01 -- journalctl -u nixlab-assistant -n 120 --no-pager` ; `incus config device get assistant-01 events readonly` | `verify` attend `nixlab-assistant.service` actif jusqu'à 420 s (premier `npm install`) avant les sondes ; il exige aussi `${EVENTS_DIR}/archive` lisible et `readonly=true`. Relancer après démarrage ou correction des permissions (§2.4). |
+| `verify` échoue sur l'assistant ou son archive | `incus exec assistant-01 -- systemctl status nixlab-assistant` ; `incus exec assistant-01 -- cat /var/lib/nixlab-assistant/state/ready` ; `incus exec assistant-01 -- journalctl -u nixlab-assistant -n 120 --no-pager` ; `incus config device get assistant-01 events readonly` | `verify` attend que `nixlab-assistant.service` soit actif et que `state/ready` porte le PID courant (jusqu'à 420 s au premier `npm install`) avant les sondes ; il exige aussi `${EVENTS_DIR}/archive` lisible et `readonly=true`. Relancer après démarrage ou correction des permissions (§2.4). |
 | Sauvegarde en échec/fraîcheur dépassée | `systemctl status nixlab-vault-snapshot nixlab-vault-export` ; `journalctl -u nixlab-vault-snapshot -u nixlab-vault-export -n 120 --no-pager` ; `sudo nixlab-vault-backup list` ; `sudo nixlab-vault-backup check-remote` ; `cat /var/lib/nixlab/backup-state.env` | Minuteries actives ; snapshot ≤ 2 h ; archive ≤ 26 h par cible. Un snapshot trop vieux fait refuser l'export (garde de fraîcheur) ; voir §6. |
 | Disque proche de la saturation | `df -h / /var/lib/incus/storage-pools/nixlab-btrfs` ; `./scripts/cleanup.sh -n` ; puis `./scripts/cleanup.sh` | Occupation sous `diskWarnPercent` (80 %) ; ≥ 90 % = bloquant. Le nettoyage garde courant + précédent et libère générations/caches/images temporaires. |
 | Archive illisible dans l'assistant | `incus exec assistant-01 -- test -r /var/lib/nixlab-events/archive` ; `sudo find /var/lib/nixlab-events -type d -exec chmod 2775 {} +` ; `sudo find /var/lib/nixlab-events -type f -exec chmod 0644 {} +` | Commande `test` sans sortie et code 0 ; `verify` confirme le montage `events` en lecture seule. Voir §2.4. |
@@ -186,8 +187,8 @@ est personnalisé).
   `verify` attend `NIXLAB_HEALTH_VERIFY_LOCK_WAIT`
   (30 s par défaut) puis échoue avec un message explicite.
 - **Assistant dans `verify`** : après le verrou et avant les sondes partagées,
-  `verify` attend que `nixlab-assistant.service` soit actif dans `assistant-01`
-  (jusqu'à 420 s, le temps du premier `npm install`), puis contrôle que
+  `verify` attend que `nixlab-assistant.service` soit prêt dans `assistant-01`
+  (actif + `state/ready` au PID courant ; jusqu'à 420 s, le temps du premier `npm install`), puis contrôle que
   `${EVENTS_DIR}/archive` est lisible dans le conteneur et que le device
   `events` est en `readonly=true`.
 - **Grâce des sauvegardes** : une absence jamais observée
@@ -377,7 +378,7 @@ drill.
    `.ssh/connections.conf` et les secrets, puis `.\scripts\setup.ps1` (ou
    `bootstrap-host.sh` + `./scripts/deploy.sh all`). `deploy.sh all` crée un
    volume `nixlab-vaultwarden` **vide** et une instance `vault-01` avec sa
-   configuration ; `verify` attend l'assistant (jusqu'à 420 s au premier
+   configuration ; `verify` attend l'assistant prêt (marqueur `state/ready`, jusqu'à 420 s au premier
    démarrage) puis peut passer dans la grâce initiale des sauvegardes.
 2. **Récupérer l'archive hors site** :
 

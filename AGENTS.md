@@ -139,7 +139,7 @@ Poste opérateur (Windows, PowerShell 7)
   capacité `/` et pool (`diskWarnPercent`/ `diskCriticalPercent`), tâches planifiées/watchdog, sauvegardes. Deep (`nixlab-health-deep.timer`, dimanche 03:37,
   `Persistent`) : léger + drill SQLite + `check-remote`. Verrou unique `/var/lib/nixlab/health.lock` : léger ignoré code 0 s'il est tenu ; `--deep` attend
   60 s (`NIXLAB_HEALTH_DEEP_LOCK_WAIT`) puis échoue ; `verify` attend `NIXLAB_HEALTH_VERIFY_LOCK_WAIT` (30 s) puis échoue. `verify` attend en outre
-  `nixlab-assistant.service` actif jusqu'à 420 s avant les sondes, puis contrôle `${EVENTS_DIR}/archive` lisible et device `events` `readonly=true`.
+  `nixlab-assistant.service` prêt (actif + marqueur `state/ready` au PID courant, écrit après l'installation DSH/initialisation ; 420 s max) avant les sondes, puis contrôle `${EVENTS_DIR}/archive` lisible et device `events` `readonly=true`.
   Codes 0/1/2 ; un deep code 2 n'est **pas** un échec en cascade pour le léger (pas de test `is-failed` des unités de sauvegarde/deep dans les tâches
   planifiées). Grâce d'absence (`MISSING_*_SINCE`, `LAST_DEEP_OK_EPOCH` dans `/var/lib/nixlab/health-state.env`, 0644) : informative puis bloquante ; un succès efface
   le marqueur. Watchdog (`*:2/5`) : 4 minuteries ; échec → `unit.failed`, succès → `watchdog.ok`. Limite : aucune alerte locale
@@ -176,7 +176,7 @@ Poste opérateur (Windows, PowerShell 7)
 | `secrets` | Préflight de `telegram.env` et `opencode-go.key` **avant** toute poussée/redémarrage ; génère `ADMIN_TOKEN` dans `~/.config/nixlab/vaultwarden.env` s'il manque ; pousse `vaultwarden.env` dans `vault-01` et construit `assistant.env` (Telegram + OpenCode Go) dans `assistant-01` ; redémarre les services. |
 | `configs` | Build `vault-01` et `assistant-01` (`nix build --impure`), `nix copy` via `ssh://admin@ip` (`NIX_SSHOPTS`), `nix-env --profile /nix/var/nix/profiles/system --set`, `switch-to-configuration switch` ; redémarre `nixlab-assistant.service` (modèles/instructions relus). |
 | `tailscale` | Installe `/etc/nixlab/tailscale.authkey` depuis `~/.config/nixlab/tailscale.authkey` (une ligne `tskey-auth-…`, 0600, atomique), démarre `tailscaled`, `tailscaled-autoconnect` et `tailscaled-set` **sans rebuild**, attend `Running` (120 s max), applique `--hostname=nixlab --ssh`, alerte si IPv4 ≠ `100.64.2.254`. Échoue sans clé ou unités amont manquantes. |
-| `verify` | Verrou `health.lock` (attente 30 s max via `NIXLAB_HEALTH_VERIFY_LOCK_WAIT`), puis attend `nixlab-assistant.service` actif dans `assistant-01` (max 420 s) et vérifie `${EVENTS_DIR}/archive` lisible + device `events` `readonly=true` avant les sondes partagées : services, Incus (loopback + 403 bridge), `/alive` local/public, UI Incus, TLS public/expiration, 301 + destination, négatif 8222, capacité, tâches planifiées, grâce/fraîcheur, Tailscale si clé ; échoue sur bloquant, pas sur avertissements ; liste snapshots. |
+| `verify` | Verrou `health.lock` (attente 30 s max via `NIXLAB_HEALTH_VERIFY_LOCK_WAIT`), puis attend que `nixlab-assistant.service` soit prêt dans `assistant-01` (actif + `/var/lib/nixlab-assistant/state/ready` = PID du service, écrit après DSH ; max 420 s, couvre le premier `npm install`) et vérifie `${EVENTS_DIR}/archive` lisible + device `events` `readonly=true` avant les sondes partagées : services, Incus (loopback + 403 bridge), `/alive` local/public, UI Incus, TLS public/expiration, 301 + destination, négatif 8222, capacité, tâches planifiées, grâce/fraîcheur, Tailscale si clé ; échoue sur bloquant, pas sur avertissements ; liste snapshots. |
 | `all` | `host` → `image` → `instances` → `secrets` → `configs` → `verify` ; préflight des secrets requis avant les mutations ; réservé à l'installation/au déploiement complet. |
 
 - **Étapes** : `deploy.sh` reste le seul orchestrateur de référence ; une étape inconnue renvoie un code non nul,
@@ -230,7 +230,7 @@ sudo nixlab-vault-backup drill
   `tailscaled-set` ; ACL `admin` obligatoire, ne jamais retirer `--ssh` ; réenregistrement : `sudo tailscale logout` puis `deploy.sh tailscale`.
 - **Santé** : code 2 = oneshot `failed` sous systemd ; le léger ignore un deep `exit-code 2` ; `LAST_DEEP_OK_EPOCH` enregistré pour code 0
   ou 2 ; `systemctl reset-failed nixlab-health-deep.service` après correction ; ne pas planifier le léger à :00 ; `*:3/15` et watchdog `*:2/5` décalés ; verrou `flock`
-  sur fichier vide jamais remplacé ; `--deep` attend 60 s puis échoue, `verify` 30 s puis attend l'assistant 420 s.
+  sur fichier vide jamais remplacé ; `--deep` attend 60 s puis échoue, `verify` 30 s puis attend l'assistant prêt 420 s.
 - **Sauvegardes** : `restore` exige l'instance arrêtée et la laisse arrêtée en échec ; snapshot préfixé non
   horodaté ignoré (export/rétention) ; kDrive : pas de `.part`/`moveto`/purge, `.sha256` retiré avant l'archive puis
   renvoyé ; `check-remote`/`--deep` ne remplacent pas `restore-archive` avec la clé privée ; sur hôte reconstruit, `backup-state.env` vide → grâce puis

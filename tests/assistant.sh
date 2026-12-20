@@ -31,35 +31,35 @@ mkdir -p "$WORK/bin" "$WORK/archive/2026/12" "$WORK/sent" "$WORK/dsh" "$WORK/hom
 cat > "$WORK/bin/nix" <<'FAKE'
 #!/usr/bin/env bash
 cat <<'FACTS'
-: "${BRIDGE:="incusbr0"}"
-: "${SUBNET:="10.20.10.0/24"}"
-: "${GATEWAY:="10.20.10.1"}"
-: "${VAULT_IP:="10.20.10.20"}"
-: "${HOST_LAN_IP:="10.64.1.127"}"
-: "${VAULT_INSTANCE:="vault-01"}"
-: "${ASSISTANT_INSTANCE:="assistant-01"}"
-: "${VAULTWARDEN_PORT:="8222"}"
-: "${INCUS_UI_PORT:="8443"}"
-: "${IMAGE_ALIAS:="nixlab-nixos"}"
-: "${VOLUME_NAME:="nixlab-vaultwarden"}"
-: "${POOL:="nixlab-btrfs"}"
-: "${SNAPSHOT_PREFIX:="nixlab-hourly"}"
-: "${FULL_PREFIX:="nixlab-vaultwarden-full"}"
-: "${LOCAL_KEEP:="168"}"
-: "${MAX_SNAPSHOT_AGE:="7200"}"
-: "${MAX_ARCHIVE_AGE:="93600"}"
-: "${DISK_WARN_PERCENT:="80"}"
-: "${DISK_CRITICAL_PERCENT:="90"}"
-: "${TLS_WARN_DAYS:="14"}"
-: "${MAX_LIGHT_AGE:="2700"}"
-: "${MAX_DEEP_AGE:="648000"}"
-: "${MAX_WATCHDOG_AGE:="1200"}"
-: "${NOTIFY_COOLDOWN_SECONDS:="21600"}"
-: "${EVENTS_DIR:="/var/lib/nixlab-events"}"
-: "${EVENT_ARCHIVE_DAYS:="30"}"
-: "${ADMIN_USER:="admin"}"
-: "${VAULT_PUBLIC_URL:="https://vault.nixlab.qenta.fr:443"}"
-: "${INCUS_PUBLIC_URL:="https://incus.nixlab.qenta.fr:8443"}"
+BRIDGE="incusbr0"
+SUBNET="10.20.10.0/24"
+GATEWAY="10.20.10.1"
+VAULT_IP="10.20.10.20"
+HOST_LAN_IP="10.64.1.127"
+VAULT_INSTANCE="vault-01"
+ASSISTANT_INSTANCE="assistant-01"
+VAULTWARDEN_PORT="8222"
+INCUS_UI_PORT="8443"
+IMAGE_ALIAS="nixlab-nixos"
+VOLUME_NAME="nixlab-vaultwarden"
+POOL="nixlab-btrfs"
+SNAPSHOT_PREFIX="nixlab-hourly"
+FULL_PREFIX="nixlab-vaultwarden-full"
+LOCAL_KEEP="168"
+MAX_SNAPSHOT_AGE="7200"
+MAX_ARCHIVE_AGE="93600"
+DISK_WARN_PERCENT="80"
+DISK_CRITICAL_PERCENT="90"
+TLS_WARN_DAYS="14"
+MAX_LIGHT_AGE="2700"
+MAX_DEEP_AGE="648000"
+MAX_WATCHDOG_AGE="1200"
+NOTIFY_COOLDOWN_SECONDS="21600"
+EVENTS_DIR="/var/lib/nixlab-events"
+EVENT_ARCHIVE_DAYS="30"
+ADMIN_USER="admin"
+VAULT_PUBLIC_URL="https://vault.nixlab.qenta.fr:443"
+INCUS_PUBLIC_URL="https://incus.nixlab.qenta.fr:8443"
 FACTS
 FAKE
 
@@ -240,8 +240,12 @@ add_event() { # <id> <kind> <source> [exec_status]
 run_assistant() { # <logname>
   local log="$WORK/$1.log" rc=0
   rm -f "$FAKE_TG_UPDATES_DONE"
+  rm -f "$NIXLAB_ASSISTANT_STATE_DIR/ready"
   NIXLAB_ASSISTANT_MAX_LOOPS=1 bash scripts/assistant.sh > "$log" 2>&1 || rc=$?
   [ "$rc" -eq 0 ] || { cat "$log" >&2; fail "assistant.sh a échoué (rc=$rc) — voir $1.log"; }
+  case "$(tr -d '[:space:]' < "$NIXLAB_ASSISTANT_STATE_DIR/ready" 2>/dev/null || true)" in
+    ''|*[!0-9]*) fail "marqueur de disponibilité assistant absent ou invalide — voir $1.log" ;;
+  esac
 }
 
 write_updates() { # <json>
