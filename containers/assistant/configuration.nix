@@ -20,6 +20,8 @@
 let
   cfg = config.nixlab;
   dshVersion = "0.3.0-rc.4";
+  # Binaire Node officiel : voir node-official.nix (addon natif DSH).
+  officialNode = import ./node-official.nix { inherit pkgs; };
 
   assistantDeps = with pkgs; [
     bash
@@ -33,8 +35,8 @@ let
     python3
     util-linux
     procps
-    # DSH 0.3.0-rc.4 exige Node ^24.22.3 || >=26.13.1 (addon natif lié aux
-    # offsets V8) : Node 24.22.3 correspond exactement au moteur déclaré.
+    # npm pour l'installation DSH (le moteur d'exécution de DSH est le Node
+    # officiel placé en tête du PATH du service).
     nodejs_24
     gcc
     gnumake
@@ -44,7 +46,7 @@ let
   assistantCli = pkgs.writeScriptBin "nixlab-assistant" ''
     #!${pkgs.bash}/bin/bash
     set -euo pipefail
-    export PATH=${lib.makeBinPath assistantDeps}:/run/current-system/sw/bin:$PATH
+    export PATH=${lib.makeBinPath ([ officialNode ] ++ assistantDeps)}:/run/current-system/sw/bin:$PATH
     export NIXLAB_ASSISTANT_PACKAGED=1
     export NIXLAB_EVENT_ARCHIVE=${lib.escapeShellArg "${cfg.events.dir}/archive"}
     export NOTIFY_COOLDOWN_SECONDS=${toString cfg.notify.cooldownSeconds}
@@ -97,7 +99,7 @@ in
     wantedBy = [ "multi-user.target" ];
     after = [ "network-online.target" ];
     wants = [ "network-online.target" ];
-    path = assistantDeps;
+    path = [ officialNode ] ++ assistantDeps;
     environment = {
       HOME = "/var/lib/nixlab-assistant";
       DSH_HOME = "/var/lib/nixlab-assistant/dsh-home";
