@@ -406,6 +406,13 @@ step_instances() {
   # --- Instance de l'assistant IA : DSH + Telegram ---
   ensure_instance_running "$ASSISTANT_INSTANCE"
   wait_instance "$ASSISTANT_INSTANCE"
+  # Le conteneur assistant lit l'archive sous un UID décalé : dossiers 2775
+  # et faits 0644 (données non secrètes). Corrige aussi les faits existants.
+  if [ -d "$EVENTS_DIR" ]; then
+    sudo find "$EVENTS_DIR" -type d -exec chmod 2775 {} +
+    sudo find "$EVENTS_DIR" -type f -exec chmod 0644 {} +
+    log "journal d'événements lisible par l'assistant (dossiers 2775, fichiers 0644)"
+  fi
   # Le journal d'événements est monté en lecture seule dans l'assistant ;
   # les fichiers sont 0644 et les dossiers 2775 pour rester lisibles malgré
   # le décalage d'UID du conteneur non privilégié.
