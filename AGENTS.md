@@ -804,10 +804,12 @@ unité de sortie `nixlab-notify@.service`, test manuel
 - Test : `bash tests/events-journal.sh` sur l'hôte (doublures `socat`/`curl`,
   aucun envoi réel) ; sur l'hôte déployé, `sudo nixlab-event publish test.ok
   nixlab-event.service` puis vérifier l'archive et
-  `sudo systemd-run --wait --unit=nixlab-test --property=OnFailure=nixlab-event-trap@%n.service
-  --property=Type=oneshot /bin/false` (le trap publie `unit.failed`, le relais
-  notifie après cooldown ; vérifier `ls /var/lib/nixlab-events/archive` puis
-  `sudo systemctl reset-failed nixlab-test.service`).
+  `sudo systemd-run --wait --unit=nixlab-test
+  --property=OnFailure=nixlab-event-trap@nixlab-test.service.service
+  --property=Type=oneshot /run/current-system/sw/bin/false` (le trap publie
+  `unit.failed`, le relais notifie après cooldown ; vérifier `ls
+  /var/lib/nixlab-events/archive` puis `sudo systemctl reset-failed
+  nixlab-test.service`).
 
 ---
 
@@ -1497,6 +1499,14 @@ l'étape `deploy.sh` correspondante pour reconstruire l'état sain depuis le dé
   `ReadWritePaths` explicite pour le dossier ; le trap n'a que `inbox/` en
   écriture et le relais écrit dans tout le dossier (`archive/`, `dead-letter/`).
   Un test local rapide : `tests/events-journal.sh` (doublures `socat`/`curl`).
+- **`%n` et `systemd-run`** : dans une vraie unité,
+  `OnFailure=nixlab-event-trap@%n.service` se résout correctement et le trap
+  reçoit `%i` = unité complète (testé avec une unité temporaire sous
+  `/run/systemd/system/` : `nixlab-test-onfailure.service` → trap
+  `nixlab-event-trap@nixlab-test-onfailure.service.service`). En revanche
+  `systemd-run --property=OnFailure=…@%n.service` n'étale pas `%n` (unité
+  invalide) : fournir explicitement `…@<unité>.service.service`. `/bin/false`
+  n'existe pas sur NixOS minimal : utiliser `/run/current-system/sw/bin/false`.
 
 ---
 
@@ -1631,7 +1641,7 @@ systemctl cat nixlab-notify@.service | grep -E 'LoadCredential|DynamicUser|Stand
 systemctl cat nixlab-health.service nixlab-health-deep.service nixlab-vault-snapshot.service nixlab-vault-export.service nixlab-schedule-watchdog.service | grep 'OnFailure='
 systemctl cat nixlab-health.timer nixlab-health-deep.timer nixlab-vault-snapshot.timer nixlab-vault-export.timer nixlab-schedule-watchdog.timer | grep 'OnFailure='
 # attendu : OnFailure=nixlab-event-trap@%n.service sur les services, minuteries et le watchdog
-sudo systemd-run --wait --unit=nixlab-test --property=OnFailure=nixlab-event-trap@%n.service --property=Type=oneshot /bin/false
+sudo systemd-run --wait --unit=nixlab-test --property=OnFailure=nixlab-event-trap@nixlab-test.service.service --property=Type=oneshot /run/current-system/sw/bin/false
 # attendu : fait unit.failed dans inbox/ puis archive/ après passage du relais ;
 #           puis sudo systemctl reset-failed nixlab-test.service
 ls -la /var/lib/nixlab-events/inbox /var/lib/nixlab-events/archive
