@@ -1,0 +1,34 @@
+# Paramètres SSH locaux : tout .ssh/ est ignoré par Git, sauf le gabarit.
+# Voir AGENTS.md, § 10 « Parcours opérateur ».
+.ssh/**
+!.ssh/connections.conf.example
+
+# Secrets locaux : tout secrets/ est ignoré par Git, sauf les gabarits
+# *.example listés ci-dessous. Aucun secret réel (clé, jeton, mot de passe)
+# ne doit jamais être commité.
+secrets/**
+!secrets/backup.conf.example
+!secrets/caddy.env.example
+!secrets/opencode-go.key.example
+!secrets/tailscale.authkey.example
+!secrets/telegram.env.example
+
+# Liens de build Nix (résultats locaux des constructions de flakes)
+result
+
+# Cache de construction d'images Incus
+.cache/
+
+# Local docs
+docs/
+
+# État local de l'outil (sessions, rollback)
+.dsh/
+
+# Worktrees locaux et artefacts de planification (jamais commités)
+.worktrees/
+.superpowers/
+
+# Hook Git et workflow CI locaux (non versionnés)
+.githooks/
+.github/
