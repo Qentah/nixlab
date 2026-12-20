@@ -42,8 +42,8 @@ inbox_empty() { [ -z "$(find "$WORK/events/inbox" -name '*.json' -print -quit)" 
 mkdir -p "$WORK/bin" "$WORK/events/inbox"
 cat > "$WORK/bin/socat" <<'FAKE'
 #!/usr/bin/env bash
-cat >> "${FAKE_SOCAT_LOG:?}"
-printf '\n' >> "${FAKE_SOCAT_LOG}"
+data="$(cat)"
+printf '%s\n' "$data" >> "${FAKE_SOCAT_LOG:?}"
 mode="$(cat "${FAKE_SOCAT_MODE_FILE:?}" 2>/dev/null || echo ok)"
 if [ "$mode" = "err" ]; then printf 'ERR\n'; else printf 'OK\n'; fi
 exit 0
