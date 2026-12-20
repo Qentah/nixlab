@@ -292,3 +292,7 @@ nixlab_notify_main() {
   printf 'OK\n'
   return 0
 }
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  nixlab_notify_main "$@"
+fi
