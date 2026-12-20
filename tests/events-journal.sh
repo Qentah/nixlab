@@ -37,6 +37,7 @@ wait_until() { # <description> <commande...>
   done
   fail "$desc (délai dépassé)"
 }
+inbox_empty() { [ -z "$(find "$WORK/events/inbox" -name '*.json' -print -quit)" ]; }
 
 mkdir -p "$WORK/bin" "$WORK/events/inbox"
 cat > "$WORK/bin/socat" <<'FAKE'
@@ -122,7 +123,7 @@ grep -q 'relais démarré' "$WORK/relay.log" || { cat "$WORK/relay.log" >&2; fai
 
 # Tous les faits déjà présents (health.ok, trap unit.failed) sont traités :
 # le trap éventuel déclenche un envoi (socat), health.ok reste silencieux.
-wait_until "inbox vidé après démarrage du relais" test -z "$(find "$WORK/events/inbox" -name '*.json' -print -quit)"
+wait_until "inbox vidé après démarrage du relais" inbox_empty
 socat_count="$(wc -l < "$FAKE_SOCAT_LOG")"
 if [ "$socat_count" -ge 1 ]; then
   grep -q '"kind":"unit.failed"' "$FAKE_SOCAT_LOG" || fail "socat n'a pas reçu l'événement unit.failed"
@@ -139,7 +140,7 @@ pass "health.ok archivé sans notification"
 
 # unit.failed d'une source jamais notifiée : un seul envoi puis cooldown
 bash scripts/event.sh publish unit.failed nixlab-relay-test.service >/dev/null
-wait_until "archivage de unit.failed" test -z "$(find "$WORK/events/inbox" -name '*.json' -print -quit)"
+wait_until "archivage de unit.failed" inbox_empty
 after_first="$(wc -l < "$FAKE_SOCAT_LOG")"
 [ "$after_first" -eq $((silent_before + 1)) ] || fail "envoi unique attendu (reçu $after_first)"
 bash scripts/event.sh publish unit.failed nixlab-relay-test.service >/dev/null
@@ -156,7 +157,7 @@ sleep 0.8
 [ "$(find "$WORK/events/inbox" -name '*.json' | wc -l)" -ge 1 ] \
   || { echo err > "$FAKE_SOCAT_MODE_FILE"; fail "un échec d'envoi doit conserver l'événement dans inbox"; }
 echo ok > "$FAKE_SOCAT_MODE_FILE"
-wait_until "archivage après retour en succès" test -z "$(find "$WORK/events/inbox" -name '*.json' -print -quit)"
+wait_until "archivage après retour en succès" inbox_empty
 grep -q '"source":"nixlab-relay-fault.service"' "$WORK/events/archive"/*/*/*.json \
   || fail "événement fautif absent de l'archive"
 pass "échec d'envoi conservé puis renvoyé avec succès"
