@@ -18,11 +18,11 @@ cd "$REPO_ROOT"
 "$REPO_ROOT/scripts/check-connections.sh"
 
 # --- Fichiers secrets / locaux interdits dans l'index ---
+# Tout .ssh/** et secrets/** est refusé, sauf la liste blanche des gabarits
+# *.example (mêmes règles que .gitignore).
 forbidden="$(
-  git diff --cached --name-only --diff-filter=ACMR -- \
-    '.ssh/*' 'secrets/*.env' 'secrets/*.token' 'secrets/*.conf' 'secrets/*.authkey' \
-    'secrets/*.age' 'secrets/*.age.*' \
-  | grep -Ev '^(\.ssh/connections\.conf\.example|secrets/caddy\.env\.example|secrets/backup\.conf\.example|secrets/tailscale\.authkey\.example)$' || true
+  git diff --cached --name-only --diff-filter=ACMR -- '.ssh' 'secrets' \
+  | grep -Ev '^(\.ssh/connections\.conf\.example|secrets/backup\.conf\.example|secrets/caddy\.env\.example|secrets/opencode-go\.key\.example|secrets/tailscale\.authkey\.example|secrets/telegram\.env\.example)$' || true
 )"
 if [ -n "$forbidden" ]; then
   printf 'pre-commit: ERREUR — fichiers locaux/secrets indexés :\n%s\n' "$forbidden" >&2

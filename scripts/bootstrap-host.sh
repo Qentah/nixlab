@@ -32,7 +32,7 @@ fi
 [ -r "$NIXLAB_CONTAINER_SSH_PUBLIC_KEY_FILE" ] \
   || die "clé publique SSH conteneurs absente : $NIXLAB_CONTAINER_SSH_PUBLIC_KEY_FILE"
 [ -r "$NIXLAB_OPERATOR_PUBLIC_KEY_FILE" ] \
-  || die "clé publique opérateur absente : exécuter scripts/provision-ssh.sh depuis le poste de développement"
+  || die "clé publique opérateur absente ($NIXLAB_OPERATOR_PUBLIC_KEY_FILE) : exécuter scripts/setup.ps1 depuis le poste de développement"
 mkdir -p "$(dirname "$NIXLAB_AUTHORIZED_KEYS_FILE")"
 cat "$NIXLAB_CONTAINER_SSH_PUBLIC_KEY_FILE" "$NIXLAB_OPERATOR_PUBLIC_KEY_FILE" \
   | sed 's/\r$//' \

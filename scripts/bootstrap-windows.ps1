@@ -111,11 +111,21 @@ try {
     Invoke-Ssh $verify
 
     # Installe/actualise un alias SSH standard pour les connexions futures.
+    # ~/.ssh/config peut contenir des commentaires non ASCII : le lire et
+    # l'écrire en UTF-8 sans BOM (jamais en ASCII), après sauvegarde du fichier
+    # existant. La regex retire le bloc « Host nixlab » existant, y compris
+    # « Host nixlab autre-alias ».
     $sshConfig = Join-Path $HOME '.ssh\config'
     $configText = if (Test-Path -LiteralPath $sshConfig) { Get-Content -LiteralPath $sshConfig -Raw } else { '' }
-    $configText = [regex]::Replace($configText, '(?ms)^Host\s+nixlab\s*\r?\n.*?(?=^Host\s|^Match\s|\z)', '')
+    $configText = [regex]::Replace($configText, '(?ms)^Host[ \t]+nixlab(?:[ \t][^\r\n]*)?(?:\r?\n|\z).*?(?=^Host[ \t]|^Match[ \t]|\z)', '')
     $entry = "`nHost nixlab`n  HostName $sshHost`n  User $sshUser`n  Port $sshPort`n  IdentityFile `"$($identity.Replace('\', '/'))`"`n  IdentitiesOnly yes`n  BatchMode yes`n  PasswordAuthentication no`n  StrictHostKeyChecking yes`n"
-    [System.IO.File]::WriteAllText($sshConfig, $configText.TrimEnd() + $entry, [System.Text.Encoding]::ASCII)
+    if (Test-Path -LiteralPath $sshConfig -PathType Leaf) {
+        $sshConfigBackup = "$sshConfig.bak-nixlab-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+        Copy-Item -LiteralPath $sshConfig -Destination $sshConfigBackup -Force
+        Write-Host "Sauvegarde de ~/.ssh/config : $sshConfigBackup"
+    }
+    $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+    [System.IO.File]::WriteAllText($sshConfig, $configText.TrimEnd() + $entry, $utf8NoBom)
     $aliasCheck = @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', 'nixlab', "printf 'NIXLAB_ALIAS_OK\n'")
     Invoke-Ssh $aliasCheck
 

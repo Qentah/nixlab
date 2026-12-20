@@ -182,18 +182,18 @@ in
     environmentFile = "/etc/nixlab/caddy.env";
 
     globalConfig = "skip_install_trust";
+    # hostLanIp est garanti IPv4 non vide par l'assertion de modules/common.nix :
+    # le site IP, la redirection HTTP et les bind sont inconditionnels.
     extraConfig = ''
-      ${lib.optionalString (cfg.network.hostLanIp != "") ''
-        http://${cfg.network.hostLanIp} {
-          redir https://vault.${baseDomain}:${toString cfg.vaultPublicPort}{uri} permanent
-        }
-        ${cfg.network.hostLanIp}:${toString cfg.vaultPublicPort} {
-          tls internal
-          reverse_proxy ${cfg.network.vaultIp}:${toString cfg.vaultwardenPort}
-        }
-      ''}
+      http://${cfg.network.hostLanIp} {
+        redir https://vault.${baseDomain}:${toString cfg.vaultPublicPort}{uri} permanent
+      }
+      ${cfg.network.hostLanIp}:${toString cfg.vaultPublicPort} {
+        tls internal
+        reverse_proxy ${cfg.network.vaultIp}:${toString cfg.vaultwardenPort}
+      }
       vault.${baseDomain}:${toString cfg.vaultPublicPort} {
-        ${lib.optionalString (cfg.network.hostLanIp != "") "bind ${cfg.network.hostLanIp}"}
+        bind ${cfg.network.hostLanIp}
         tls {
           dns infomaniak {$INFOMANIAK_API_TOKEN}
         }
@@ -202,7 +202,7 @@ in
       incus.${baseDomain}:${toString cfg.incusPublicPort} {
         # Incus écoute sur le loopback du même port ; la liaison à l'adresse
         # reçue par DHCP évite tout conflit entre Caddy et le démon.
-        ${lib.optionalString (cfg.network.hostLanIp != "") "bind ${cfg.network.hostLanIp}"}
+        bind ${cfg.network.hostLanIp}
         tls {
           dns infomaniak {$INFOMANIAK_API_TOKEN}
         }

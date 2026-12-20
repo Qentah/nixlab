@@ -25,10 +25,6 @@
       # configuration conteneur (image de base et instances).
       lxcContainer = "${nixpkgs}/nixos/modules/virtualisation/lxc-container.nix";
 
-      # Modules applicatifs injectés dans les instances (pas via imports dans
-      # les configs conteneur : `pkgs` n'y est pas accessible sans récursion).
-      vaultwardenModule = "${nixpkgs}/nixos/modules/services/security/vaultwarden/default.nix";
-
       # Module list commun aux configurations conteneur. Pas de module Incus
       # côté conteneur : incusd (hôte) pilote les conteneurs sans agent
       # invité — l'agent nixpkgs exige des disques 9p/cdrom réservés aux VM
@@ -61,10 +57,12 @@
         };
 
         # --- Instances réelles (configs complètes, appliquées via deploy.sh) ---
+        # Le module Vaultwarden de nixpkgs est déjà importé par module-list.nix
+        # (`services/security/vaultwarden`) : ne pas le réinjecter ici, sinon
+        # l'option services.bitwarden_rs est déclarée deux fois (échec eval).
         vault-01 = lib.nixosSystem {
           inherit system;
           modules = containerModules ++ [
-            vaultwardenModule
             ./containers/vaultwarden/configuration.nix
           ];
         };
@@ -85,8 +83,28 @@
           (pkgs.runCommandNoCC "nixlab-check-${name}" { }
             "echo ${cfg.config.system.build.toplevel.drvPath} > $out"))
         nixosConfigurations;
+
+      # Constantes seules (namespace nixlab.* de modules/common.nix), sans la
+      # configuration hôte : scripts/facts.nix les lit sans dépendre de
+      # /etc/nixos/hardware-configuration.nix. Évaluation impure requise
+      # (hostLanIp lit NIXLAB_SSH_HOST depuis l'environnement).
+      # common.nix pousse aussi ses assertions dans `config.assertions`, option
+      # fournie par NixOS mais absente d'un evalModules nu : on la déclare ici
+      # uniquement pour cette évaluation légère (les valeurs nixlab.* seules
+      # sont lues, les assertions restent vérifiées par les configurations).
+      nixlab = (lib.evalModules {
+        modules = [
+          ./modules/common.nix
+          {
+            options.assertions = lib.mkOption {
+              type = lib.types.listOf lib.types.unspecified;
+              default = [ ];
+            };
+          }
+        ];
+      }).config.nixlab;
     in
     {
-      inherit nixosConfigurations checks;
+      inherit nixlab nixosConfigurations checks;
     };
 }

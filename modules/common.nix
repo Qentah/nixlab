@@ -319,6 +319,10 @@ in
         message = "nixlab.network.subnet doit être un CIDR valide (ex. 10.20.10.0/24).";
       }
       {
+        assertion = builtins.match "([0-9]{1,3}\\.){3}[0-9]{1,3}" cfg.network.hostLanIp != null;
+        message = "nixlab.network.hostLanIp doit être une adresse IPv4 non vide (NIXLAB_SSH_HOST depuis .ssh/connections.conf à l'évaluation impure).";
+      }
+      {
         assertion = builtins.match "[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*" cfg.baseDomain != null;
         message = "nixlab.baseDomain doit être un nom de domaine sans schéma ni sous-domaine de service (ex. nixlab.qenta.fr).";
       }
