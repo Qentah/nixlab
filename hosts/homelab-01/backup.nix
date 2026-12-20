@@ -5,7 +5,9 @@
 #   [nom] actifs de /etc/nixlab/backup.conf (fichier unique INI : réglages
 #   rclone + path = sous-chemin + day = rétention ; lignes/blocs commentés
 #   ignorés ; pass obscurci au déploiement ; ajout/suppression/modification
-#   libres).
+#   libres). Cibles kDrive Infomaniak (type = kdrive ou URL WebDAV
+#   *.connect.kdrive.infomaniak.com) : fichier stable -latest versionné par le
+#   serveur, sans purge, day ignoré.
 # Les constantes viennent de nixlab.* (modules/common.nix) ; les cibles, la
 # configuration rclone et le destinataire (clé publique SSH de l'opérateur ou
 # clé age) vivent hors store dans /etc/nixlab/backup.conf (0640 root:wheel) et

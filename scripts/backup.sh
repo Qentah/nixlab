@@ -6,6 +6,10 @@
 #     distantes actives déclarées dans /etc/nixlab/backup.conf (blocs [nom]
 #     non commentés : réglages rclone + path + day) — chaque archive autonome
 #     (pas d'incrémental hors hôte) ;
+#   - cible kDrive Infomaniak (type rclone kdrive, ou URL WebDAV
+#     *.connect.kdrive.infomaniak.com) :
+#     même nom d'archive à chaque passage, versionning assuré par le serveur,
+#     aucune purge locale ; les autres cibles gardent archives datées + day ;
 #   - restauration locale explicite et drill d'intégrité non destructif.
 #
 # Sous-commandes :
@@ -39,6 +43,10 @@
 #     et blocs commentés (#) sont ignorés. Le fichier source déployé
 #     (~/.config/nixlab/backup.conf) contient pass en clair ; deploy.sh host
 #     l'obscurcit avec rclone avant installation.
+#     Une cible kDrive Infomaniak (type = kdrive ou url WebDAV
+#     *.connect.kdrive.infomaniak.com) réutilise toujours
+#     ${FULL_PREFIX}-latest.tar.zst.age : son versionning est géré par le
+#     serveur, day y est ignoré et aucune purge n'est faite.
 #   /etc/nixlab/age-recipient.pub (0644 root) : fichier de destinataires age
 #     (clé PUBLIQUE SSH de l'opérateur ou clé age1…), copié par setup.ps1 puis
 #     installé par deploy.sh host (jamais dans Git).
@@ -80,7 +88,9 @@ Usage : nixlab-vault-backup <sous-commande>
   export-daily         archive full chiffrée du dernier snapshot vers les cibles
                        actives déclarées dans /etc/nixlab/backup.conf (blocs
                        [nom] non commentés : config rclone + path + day, au
-                       moins un) ; refuse un snapshot plus vieux que MAX_SNAPSHOT_AGE
+                       moins un) ; kDrive réutilise le même nom sans purge
+                       (versionning serveur) ; refuse un snapshot plus vieux
+                       que MAX_SNAPSHOT_AGE
   check-remote         vérifie que la dernière archive enregistrée par cible et sa
                        somme SHA-256 sont présentes et lisibles à distance (aucun
                        téléchargement de l'archive ; ne remplace pas un drill)
@@ -126,13 +136,21 @@ require_positive_int() { # require_positive_int <NOM> <valeur>
 }
 
 # Enregistre une cible (bloc [nom] actif) : nom, chemin rclone remote:path,
-# rétention (day). Valide nom/unicité/path/day puis complète les tableaux.
-_register_backup_target() { # <nom> <path> <day>
-  local name="$1" path="$2" day="$3" existing
+# rétention (day), mode de versionning. Valide nom/unicité/path/day puis
+# complète les tableaux.
+_register_backup_target() { # <nom> <path> <day> <type> <url>
+  local name="$1" path="$2" day="$3" type="$4" url="$5"
+  local existing server_versioned=0
   [[ "$name" =~ ^[a-z0-9][a-z0-9_-]*$ ]] \
     || die "nom de cible invalide dans $_BACKUP_CONF_FILE (minuscules, chiffres, - ou _) : « $name »"
   [ -n "$path" ] || die "clé path absente ou vide dans le bloc [$name] de $_BACKUP_CONF_FILE"
   require_positive_int "day du bloc [$name]" "${day:-}"
+  # kDrive Infomaniak versionne lui-même les remplacements d'un même fichier.
+  # Le suffixe -latest reste un nom valide pour check-remote/restore-archive.
+  if [ "${type,,}" = "kdrive" ] \
+    || [[ "${url,,}" =~ ^https?://[^/?#]+\.connect\.kdrive\.infomaniak\.com(:[0-9]+)?([/?#]|$) ]]; then
+    server_versioned=1
+  fi
   existing=""
   for existing in "${_BACKUP_TARGET_NAMES[@]}"; do
     [ "$existing" != "$name" ] || die "nom de cible en double dans $_BACKUP_CONF_FILE : « $name »"
@@ -142,19 +160,21 @@ _register_backup_target() { # <nom> <path> <day>
   _BACKUP_TARGET_NAMES+=("$name")
   _BACKUP_TARGET_PATHS+=("$name:$path")
   _BACKUP_TARGET_KEEPS+=("$day")
+  _BACKUP_TARGET_SERVER_VERSIONED+=("$server_versioned")
 }
 
 # Charge /etc/nixlab/backup.conf : chaque bloc [nom] non commenté est une cible
 # (remote rclone + path = sous-chemin + day = rétention en archives quotidiennes).
-# Les lignes commentées (#) sont ignorées. Remplit _BACKUP_TARGET_NAMES/_PATHS/_KEEPS.
+# Les lignes commentées (#) sont ignorées. Remplit les tableaux _BACKUP_TARGET_*.
 load_backup_targets() {
   local file="$_BACKUP_CONF_FILE"
-  local line current="" path="" day="" key value next_name
+  local line current="" path="" day="" type="" url="" key value next_name
   [ -r "$file" ] \
     || die "fichier de sauvegarde illisible ou absent : $file (cf. secrets/backup.conf.example)"
   _BACKUP_TARGET_NAMES=()
   _BACKUP_TARGET_PATHS=()
   _BACKUP_TARGET_KEEPS=()
+  _BACKUP_TARGET_SERVER_VERSIONED=()
 
   while IFS= read -r line || [ -n "$line" ]; do
     line="${line%$'\r'}"
@@ -164,11 +184,13 @@ load_backup_targets() {
     if [[ "$line" =~ ^\[([^]]+)\]$ ]]; then
       next_name="${BASH_REMATCH[1]}"
       if [ -n "$current" ]; then
-        _register_backup_target "$current" "$path" "$day"
+        _register_backup_target "$current" "$path" "$day" "$type" "$url"
       fi
       current="$next_name"
       path=""
       day=""
+      type=""
+      url=""
       continue
     fi
     [ -n "$current" ] || die "clé/valeur hors bloc [nom] dans $file : $line"
@@ -179,11 +201,13 @@ load_backup_targets() {
     case "$key" in
       path) path="$value" ;;
       day) day="$value" ;;
+      type) type="$value" ;;
+      url) url="$value" ;;
     esac
   done < "$file"
 
   if [ -n "$current" ]; then
-    _register_backup_target "$current" "$path" "$day"
+    _register_backup_target "$current" "$path" "$day" "$type" "$url"
   fi
   [ "${#_BACKUP_TARGET_NAMES[@]}" -gt 0 ] \
     || die "aucune cible active déclarée dans $file (au moins un bloc [nom] non commenté avec path et day)"
@@ -437,14 +461,21 @@ cmd_list() {
 # ----------------------------------------------------------------------------
 
 # Liste les archives complètes d'une cible distante (de la plus récente à la
-# plus ancienne), en ne retenant que « ${FULL_PREFIX}-<date>.tar.zst.age ».
-list_remote_archives() { # list_remote_archives <dest>
-  local dest="$1" listing
+# plus ancienne) : noms datés classiques et nom stable « -latest » de kDrive.
+# Avec dated_only=1, ignore les autres noms (dont « -latest » résiduel).
+list_remote_archives() { # list_remote_archives <dest> [dated_only=0|1]
+  local dest="$1" dated_only="${2:-0}" listing
   listing="$(rclone_backup lsf --files-only "${dest%/}/")" || return 1
   if [ -n "$listing" ]; then
     printf '%s\n' "$listing" \
-      | awk -v p="${FULL_PREFIX}-" -v s=".tar.zst.age" \
-          'index($0, p) == 1 && length($0) > length(p) + length(s) && substr($0, length($0) - length(s) + 1) == s' \
+      | awk -v p="${FULL_PREFIX}-" -v s=".tar.zst.age" -v dated="$dated_only" '
+          index($0, p) == 1 && length($0) > length(p) + length(s) \
+            && substr($0, length($0) - length(s) + 1) == s {
+            rest = substr($0, length(p) + 1)
+            rest = substr(rest, 1, length(rest) - length(s))
+            if (dated == "1" && (length(rest) != 8 || rest ~ /[^0-9]/)) next
+            print
+          }' \
       | LC_ALL=C sort -r
   fi
 }
@@ -453,7 +484,7 @@ list_remote_archives() { # list_remote_archives <dest>
 prune_remote_archives() { # prune_remote_archives <label> <dest> <keep>
   local label="$1" dest="$2" keep="$3"
   local listing
-  if ! listing="$(list_remote_archives "$dest")"; then
+  if ! listing="$(list_remote_archives "$dest" 1)"; then
     log_warn "[$label] impossible de lister $dest pour la rétention"
     return 1
   fi
@@ -482,15 +513,20 @@ prune_remote_archives() { # prune_remote_archives <label> <dest> <keep>
   done
 }
 
-# Envoie l'archive déjà chiffrée vers une cible rclone (upload .part puis
-# renommage), puis purge la rétention de cette cible.
-upload_archive_to_target() { # upload_archive_to_target <label> <dest> <keep> <tmpdir> <archive>
-  local label="$1" dest="$2" keep="$3" tmpdir="$4" archive="$5"
+# Envoie l'archive déjà chiffrée vers une cible rclone, puis purge la rétention
+# des cibles sans versionning serveur. Cibles classiques : .part puis renommage.
+# Cibles à versionning serveur : copyto direct sur le même nom (kDrive créé une
+# version sur Update ; un moveto peut supprimer la destination avant de la
+# déplacer, donc perdre l'archive stable et son historique).
+upload_archive_to_target() { # upload_archive_to_target <label> <dest> <keep> <tmpdir> <local_archive> <remote_archive> <server_versioned>
+  local label="$1" dest="$2" keep="$3" tmpdir="$4" local_archive="$5"
+  local remote_archive="$6" server_versioned="$7"
   # Affectations séparées : « local a=… b="${a}…" » évalue ${a} avant affectation
   # (unbound variable sous set -u).
   local base="${dest%/}"
-  local final="${base}/${archive}"
-  local part="${base}/${archive}.part"
+  local final="${base}/${remote_archive}"
+  local part="${final}.part"
+  local listing
 
   # Préflight : mkdir distant vérifie connectivité + authentification avant envoi.
   if ! rclone_backup mkdir "$base"; then
@@ -498,28 +534,54 @@ upload_archive_to_target() { # upload_archive_to_target <label> <dest> <keep> <t
     return 1
   fi
 
-  log "[$label] envoi de $archive vers $base (rclone)…"
-  if ! rclone_backup copyto --retries 3 --low-level-retries 5 \
-      "$tmpdir/$archive" "$part"; then
-    log_warn "[$label] échec de l'envoi de $archive"
-    return 1
+  if [ "$server_versioned" -eq 1 ]; then
+    # Retirer l'ancienne somme avant de remplacer l'archive sous le même nom :
+    # si le nouvel envoi échoue, aucun ancien checksum ne peut valider la
+    # nouvelle archive auprès de check-remote / restore-archive.
+    if ! listing="$(rclone_backup lsf --files-only "${base}/")"; then
+      log_warn "[$label] impossible de lister $base avant remplacement"
+      return 1
+    fi
+    if printf '%s\n' "$listing" | grep -Fxq -- "${remote_archive}.sha256"; then
+      if ! rclone_backup deletefile -- "${final}.sha256" >/dev/null 2>&1; then
+        log_warn "[$label] impossible de retirer l'ancienne somme SHA-256 avant remplacement"
+        return 1
+      fi
+    fi
+    log "[$label] envoi de $remote_archive vers $base (rclone, écrasement versionné)…"
+    if ! rclone_backup copyto --ignore-times --retries 3 --low-level-retries 5 \
+        "$tmpdir/$local_archive" "$final"; then
+      log_warn "[$label] échec de l'envoi de $remote_archive"
+      return 1
+    fi
+  else
+    log "[$label] envoi de $remote_archive vers $base (rclone)…"
+    if ! rclone_backup copyto --retries 3 --low-level-retries 5 \
+        "$tmpdir/$local_archive" "$part"; then
+      log_warn "[$label] échec de l'envoi de $remote_archive"
+      return 1
+    fi
+    if ! rclone_backup moveto "$part" "$final"; then
+      log_warn "[$label] échec du renommage final de $remote_archive"
+      return 1
+    fi
   fi
-  if ! rclone_backup moveto "$part" "$final"; then
-    log_warn "[$label] échec du renommage final de $archive"
-    return 1
-  fi
   if ! rclone_backup copyto --retries 3 --low-level-retries 5 \
-      "$tmpdir/$archive.sha256" "${final}.sha256"; then
-    log_warn "[$label] échec de l'envoi de la somme SHA-256 de $archive"
+      "$tmpdir/$remote_archive.sha256" "${final}.sha256"; then
+    log_warn "[$label] échec de l'envoi de la somme SHA-256 de $remote_archive"
     return 1
   fi
 
-  log "[$label] archive envoyée : $archive"
-  prune_remote_archives "$label" "$dest" "$keep" || return 1
+  log "[$label] archive envoyée : $remote_archive"
+  if [ "$server_versioned" -eq 1 ]; then
+    log "[$label] versionning serveur : même nom réutilisé, aucune purge rclone"
+  else
+    prune_remote_archives "$label" "$dest" "$keep" || return 1
+  fi
 
   local state_key
   state_key="$(printf '%s' "$label" | tr '[:lower:]-' '[:upper:]_')"
-  backup_state_set "LAST_EXPORT_${state_key}_NAME" "$archive"
+  backup_state_set "LAST_EXPORT_${state_key}_NAME" "$remote_archive"
   backup_state_set "LAST_EXPORT_${state_key}_EPOCH" "$(date -u +%s)"
 }
 
@@ -557,9 +619,10 @@ cmd_export_daily() {
   [ "$snap_age" -le "$MAX_SNAPSHOT_AGE" ] \
     || die "dernier snapshot trop ancien (${snap_age}s > ${MAX_SNAPSHOT_AGE}s) : vérifier nixlab-vault-snapshot.timer avant l'export"
 
-  local stamp archive
+  local stamp archive server_archive
   stamp="$(date -u +%Y%m%d)"
   archive="${FULL_PREFIX}-${stamp}.tar.zst.age"
+  server_archive="${FULL_PREFIX}-latest.tar.zst.age"
 
   local tmpdir
   tmpdir="$(mktemp -d "${TMPDIR:-/var/tmp}/nixlab-vault-export.XXXXXX")"
@@ -580,17 +643,29 @@ cmd_export_daily() {
   rm -f -- "$tmpdir/volume.tar.zst"
 
   ( cd "$tmpdir" && sha256sum -- "$archive" > "${archive}.sha256" )
+  if [ "$server_archive" != "$archive" ]; then
+    printf '%s  %s\n' \
+      "$(awk '{print $1}' "$tmpdir/$archive.sha256")" "$server_archive" \
+      > "$tmpdir/$server_archive.sha256"
+  fi
 
   # Chaque cible déclarée est tentée indépendamment : l'échec de l'une ne doit
   # pas empêcher l'envoi vers les autres. Aucune archive n'est purgée avant
   # upload OK.
-  local rc=0 enabled="" idx name path keep
+  local rc=0 enabled="" idx name path keep remote_archive server_versioned
   for (( idx=0; idx<${#_BACKUP_TARGET_NAMES[@]}; idx++ )); do
     name="${_BACKUP_TARGET_NAMES[$idx]}"
     path="${_BACKUP_TARGET_PATHS[$idx]}"
     keep="${_BACKUP_TARGET_KEEPS[$idx]}"
+    server_versioned="${_BACKUP_TARGET_SERVER_VERSIONED[$idx]}"
+    if [ "$server_versioned" -eq 1 ]; then
+      remote_archive="$server_archive"
+    else
+      remote_archive="$archive"
+    fi
     enabled="${enabled:+$enabled, }$name"
-    upload_archive_to_target "$name" "$path" "$keep" "$tmpdir" "$archive" || rc=1
+    upload_archive_to_target "$name" "$path" "$keep" "$tmpdir" \
+      "$archive" "$remote_archive" "$server_versioned" || rc=1
   done
 
   [ "$rc" -eq 0 ] \
@@ -780,7 +855,7 @@ cmd_restore() { # cmd_restore <snapshot>
 # restore-archive : vérifie/restaure une archive full hors site (non destructif)
 # ----------------------------------------------------------------------------
 
-cmd_restore_archive() { # cmd_restore_archive <lan|webdav|fichier> [identité_age] [dossier_sortie]
+cmd_restore_archive() { # cmd_restore_archive <cible|fichier> [identité_age] [dossier_sortie]
   local source="${1:-}"
   local identity="${2:-${NIXLAB_AGE_IDENTITY_FILE:-}}"
   local outdir="${3:-}"
@@ -813,10 +888,11 @@ cmd_restore_archive() { # cmd_restore_archive <lan|webdav|fichier> [identité_ag
     [ -r "$checksum_dir/$checksum_file" ] || die "somme SHA-256 absente : $checksum_dir/$checksum_file"
   else
     load_backup_targets
-    local idx found=0 remote_path base name listing
+    local idx found=0 target_versioned=0 dated_only=0 remote_path base name listing
     for (( idx=0; idx<${#_BACKUP_TARGET_NAMES[@]}; idx++ )); do
       if [ "${_BACKUP_TARGET_NAMES[$idx]}" = "$source" ]; then
         remote_path="${_BACKUP_TARGET_PATHS[$idx]}"
+        target_versioned="${_BACKUP_TARGET_SERVER_VERSIONED[$idx]}"
         found=1
         break
       fi
@@ -828,7 +904,9 @@ cmd_restore_archive() { # cmd_restore_archive <lan|webdav|fichier> [identité_ag
     require_cmd grep
     require_cmd awk
     log "récupération de la dernière archive $source depuis $base…"
-    listing="$(list_remote_archives "$base")" || die "impossible de lister les archives sur $base"
+    dated_only=$((1 - target_versioned))
+    listing="$(list_remote_archives "$base" "$dated_only")" \
+      || die "impossible de lister les archives sur $base"
     name="$(printf '%s\n' "$listing" | head -n 1)"
     [ -n "$name" ] || die "aucune archive ${FULL_PREFIX}-*.tar.zst.age sur $base"
     if ! rclone_backup copyto "$base/$name" "$tmpdir/$name"; then

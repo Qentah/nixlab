@@ -25,7 +25,7 @@
 | Fins de ligne | LF partout, anciens et nouveaux fichiers (attention aux `\r` Windows : normalisation type `bootstrap-host.sh`/`setup.ps1`) |
 | Image de base | alias Incus `nixlab-nixos` (tarball NixOS, `system.build.tarball`) |
 | Stockage | pool Incus Btrfs `nixlab-btrfs` (8 GiB), volume `nixlab-vaultwarden` → `/var/lib/vaultwarden` |
-| Sauvegardes | snapshot froid horaire local (168 max, 7 j) ; export full quotidien chiffré `age` vers les cibles actives de `/etc/nixlab/backup.conf` ; CLI `nixlab-vault-backup` (`check-remote` : présence de la dernière archive + `.sha256`) ; `verify` bloquant (état, services, TLS public, 301 + destination, négatif 8222, timers/fraîcheur, absence prolongée après grâce) ; détail §4, §8 |
+| Sauvegardes | snapshot froid horaire local (168 max, 7 j) ; export full quotidien chiffré `age` vers les cibles actives de `/etc/nixlab/backup.conf` (kDrive Infomaniak : fichier stable `-latest`, versionning par le serveur, aucune purge du script ; autres cibles : archives datées et rétention `day`) ; CLI `nixlab-vault-backup` (`check-remote` : présence de la dernière archive + `.sha256`) ; `verify` bloquant (état, services, TLS public, 301 + destination, négatif 8222, timers/fraîcheur, absence prolongée après grâce) ; détail §4, §8 |
 | Santé / exploitation | `nixlab-health` (paquet hôte + CLI) : contrôle léger toutes les 15 min (`nixlab-health.timer`, sondes partagées avec `verify` : services, relais d'événements, tâches planifiées, exposition Incus loopback + refus 403 bridge, `/alive`, TLS/expiration, capacité, sauvegardes) ; contrôle approfondi hebdomadaire (`nixlab-health-deep.timer`, `--deep` : drill SQLite + présence des archives distantes) ; `nixlab-schedule-watchdog.service` + `.timer` (toutes les 5 min) vérifie l'activité des 4 minuteries et échoue via `OnFailure=` → journal d'événements ; les succès publient `health.ok`/`deep.ok`/`watchdog.ok` ; le contrôle léger vérifie en retour la minuterie de surveillance (couverture mutuelle) ; état non secret `/var/lib/nixlab/health-state.env` ; sérialisation par verrou `flock` exclusif `/var/lib/nixlab/health.lock` (légers, approfondis, manuels et `verify`) ; détail §4, §8 |
 | Journal d'événements | Pivot hôte : `nixlab-event` publie des faits JSON immuables dans `/var/lib/nixlab-events/inbox/` (schema 1 ; `unit.failed` via `OnFailure=nixlab-event-trap@%n.service`, succès silencieux `health.ok`/`deep.ok`/`watchdog.ok`, publication explicite `nixlab-event publish`) ; `nixlab-event-relay` (longue durée, sans réseau ni secret) détecte les publications, applique le cooldown par source (`nixlab.notify.cooldownSeconds`, état `/var/lib/nixlab-event-relay/relay-state.env`) et sollicite `nixlab-notify` par le socket UNIX `/run/nixlab-notify.sock` ; événements traités dans `archive/AAAA/MM/` (rétention `nixlab.events.archiveDays`), invalides dans `dead-letter/` ; dossier prévu pour un montage lecture seule dans un futur conteneur d'analyse ; détail §4, §8 |
 | Notifications Telegram | Optionnelles, hôte uniquement : `nixlab-notify` (sandbox systemd `DynamicUser`, jeton via `LoadCredential`, sans accès journal ni systemd) est un service de sortie pur : il lit un événement JSON sur stdin (socket `nixlab-notify.socket`, `Accept=yes`) et envoie le message HTML via l'API Bot ; la politique (quoi notifier, cooldown 6 h par source) appartient au relais ; `nixlab-notify --test` envoie un message de test ; secret `/etc/nixlab/telegram.env` (0600 root, hors dépôt) ; sans secret, socket et unité sautés sans échec et les événements restent dans inbox ; détail §4, §8, §9 |
@@ -218,9 +218,9 @@ Poste opérateur (Windows)
   `nixlab.backup.maxSnapshotAgeSeconds`, 2 h) et préflight `rclone mkdir`,
   compresse (`zstd`), chiffre avec `age --recipients-file` sur
   `/etc/nixlab/age-recipient.pub` (clé **publique** SSH de l'opérateur ou `age1…`
-  par ligne, hors dépôt) puis envoie l'archive full autonome
-  `nixlab-vaultwarden-full-<AAAAMMJJ>.tar.zst.age` + `.sha256` par `rclone`
-  (`.part` puis renommage) vers chaque cible active de `/etc/nixlab/backup.conf`
+  par ligne, hors dépôt) puis envoie l'archive full autonome par `rclone`
+  (cible classique : `nixlab-vaultwarden-full-<AAAAMMJJ>.tar.zst.age` +
+  `.sha256`, `.part` puis renommage) vers chaque cible active de `/etc/nixlab/backup.conf`
   (INI : bloc `[nom]` non commenté = rclone + `path` + `day` ; `#` ignorés ; ex.
   `[lan]` SMB3 day=7, `[kdrive]` WebDAV Infomaniak commenté par défaut
   (`url = https://<IDkDrive>.connect.kdrive.infomaniak.com`, `vendor = other`,
@@ -228,9 +228,22 @@ Poste opérateur (Windows)
   d'application — à générer dans le Manager Infomaniak) ; ajouter/modifier/
   supprimer = éditer `~/.config/nixlab/backup.conf` puis `deploy.sh host`,
   `pass` en clair obscurci par `rclone obscure`). Chaque cible est tentée
-  indépendamment ; aucune purge avant upload OK et seulement des
-  `${FULL_PREFIX}-<date>.tar.zst.age` ;
-  derniers succès dans `/var/lib/nixlab/backup-state.env` (état non secret,
+  indépendamment. Une cible kDrive Infomaniak (`type = kdrive`, ou URL WebDAV
+  `https://<IDkDrive>.connect.kdrive.infomaniak.com`) est reconnue
+  automatiquement comme cible à versionning serveur : elle reçoit
+  toujours `nixlab-vaultwarden-full-latest.tar.zst.age` + `.sha256`, donc le
+  même fichier est écrasé à chaque export par un `rclone copyto` direct (pas
+  de `.part` + `moveto`, qui peut supprimer la destination côté backend
+  kDrive) et kDrive conserve les versions. Avant l'écrasement, le script retire
+  le `.sha256` stable puis le renvoie après l'archive : si ce nouvel envoi
+  échoue, le checksum absent fait échouer `check-remote` et `restore-archive`
+  au lieu de valider la nouvelle archive avec l'ancienne somme. Le script ne
+  purge jamais cette cible et y ignore `day` (qui reste requis dans le bloc).
+  Les autres cibles gardent `.part` + renommage, les noms datés et la purge de
+  rétention `day` après upload OK, limitée aux seuls noms datés
+  `${FULL_PREFIX}-<date>.tar.zst.age` (un `-latest` résiduel est ignoré et
+  n'est pas choisi par `restore-archive` sur une cible classique).
+  Derniers succès dans `/var/lib/nixlab/backup-state.env` (état non secret,
   atomique).
 - **Restauration** : `nixlab-vault-backup drill [snapshot]` (non destructif :
   export, extraction, `PRAGMA integrity_check` SQLite, clés RSA) et
@@ -600,6 +613,7 @@ scripts/setup.ps1                  Parcours PowerShell de préparation + déploi
 scripts/bootstrap-windows.ps1      Bootstrap Windows : clone distant (dirname quoté), clé Ed25519, ajout sûr dans authorized_keys (saut de ligne), alias ssh nixlab
 scripts/provision-ssh.sh           Provisionnement des paramètres SSH et de la clé publique
 tests/events-journal.sh            Régression locale : publication, trap, relais (cooldown/retry/dead-letter), rendu notify et jeton hors argv
+tests/backup-kdrive.sh             Régression : nom stable kDrive, versionning serveur sans purge, rétention des autres cibles
 secrets/caddy.env.example          Exemple sans secret du token DNS Caddy
 secrets/backup.conf.example        Gabarit INI unique : blocs [nom] (rclone + path + day ; pass en clair ; LAN actif, exemple kDrive WebDAV commenté avec mot de passe d'application)
 secrets/tailscale.authkey.example  Gabarit de clé d'authentification Tailscale (le fichier réel secrets/tailscale.authkey est ignoré Git)
@@ -697,7 +711,8 @@ Sous-commandes : `snapshot`, `list`, `export-daily`, `check-remote`, `drill [sna
 
 - `/etc/nixlab/backup.conf` (0640 root:wheel, lisible par admin via `wheel` pour
   `verify`) : blocs INI `[nom]` non commentés = réglages rclone (`pass`
-  **obscurci**) + `path` (sous-chemin du remote) + `day` (rétention, entier ≥ 1) ;
+  **obscurci**) + `path` (sous-chemin du remote) + `day` (rétention, entier ≥ 1,
+  ignoré pour les cibles kDrive à versionning serveur) ;
   lignes/blocs `#` ignorés (commenter un bloc désactive la cible). Source
   `~/.config/nixlab/backup.conf` : `pass` en clair, obscurci par `rclone obscure`
   lors de `deploy.sh host` ; éditer la source puis `deploy.sh host`.
@@ -707,9 +722,18 @@ Sous-commandes : `snapshot`, `list`, `export-daily`, `check-remote`, `drill [sna
   aucun fichier temporaire de secrets) et exige `/etc/nixlab/age-recipient.pub`
   non vide (clé publique SSH opérateur `ssh-ed25519 …` ou `age1…` par ligne ;
   chiffrement `age` obligatoire).
-- Upload : préflight `rclone mkdir` par cible, `.part` puis renommage, `sha256`
-  voisin ; purge de rétention par cible après upload vérifié, uniquement
-  `${FULL_PREFIX}-<date>.tar.zst.age` ; refus si snapshot > `MAX_SNAPSHOT_AGE` ;
+- Upload : préflight `rclone mkdir` par cible, `sha256` voisin ; cibles
+  classiques : `.part` puis renommage et purge de rétention `day` limitée aux
+  noms datés `${FULL_PREFIX}-<date>.tar.zst.age` (un `-latest` résiduel est
+  ignoré par la rétention et par `restore-archive`). Une cible Infomaniak
+  kDrive (`type = kdrive`, ou URL WebDAV `*.connect.kdrive.infomaniak.com`)
+  reçoit toujours `${FULL_PREFIX}-latest.tar.zst.age` (+ `.sha256`) par
+  `rclone copyto` direct sur ce nom stable (jamais `.part` + `moveto`) :
+  kDrive conserve les versions de l'ancien contenu. Le `.sha256` stable est
+  retiré avant l'écrasement puis renvoyé après l'archive ; si son envoi échoue,
+  il reste absent et `check-remote`/`restore-archive` échouent au lieu de
+  valider la nouvelle archive avec l'ancien checksum. Le script ne purge jamais
+  cette cible (`day` y est ignoré). Refus si snapshot > `MAX_SNAPSHOT_AGE` ;
   état non secret `/var/lib/nixlab/backup-state.env` mis à jour atomiquement
   (`LAST_EXPORT_<NOM>_*`, lus par `verify`).
 - `check-remote` (sans secret, sans téléchargement) : pour chaque cible active,
@@ -821,7 +845,7 @@ unité de sortie `nixlab-notify@.service`, test manuel
 | Token DNS Caddy | Poste de dev | `secrets/caddy.env` (ignoré Git) → `~/.config/nixlab/caddy.env` (hôte) → `/etc/nixlab/caddy.env` (0600) | Sans ce fichier, le setup s'arrête avant déploiement complet |
 | `ADMIN_TOKEN` Vaultwarden | Généré sur l'hôte au premier passage | `~/.config/nixlab/vaultwarden.env` (0600) → instance `/etc/nixlab/vaultwarden.env` (0600) | Stable entre redéploiements ; rotation = remplacer le fichier + redistribuer |
 | Clé SSH conteneurs | `bootstrap-host.sh` | `.ssh/` du poste ; clé publique agrégée via `NIXLAB_AUTHORIZED_KEYS_FILE` / `NIXLAB_CONTAINER_SSH_PUBLIC_KEY_FILE` | Builds conteneur en `--impure` (lecture du fichier à l'évaluation) |
-| Configuration sauvegardes distantes (identifiants rclone) | Poste de dev | `secrets/backup.conf` (ignoré Git, `pass` en clair) → `~/.config/nixlab/backup.conf` → `/etc/nixlab/backup.conf` (0640 root:wheel, `pass` obscurci, installé par `deploy.sh host`) | INI : blocs `[nom]` actifs = rclone + `path` + `day` ; `#` ignorés ; gabarit `secrets/backup.conf.example` (LAN seul actif, exemple kDrive WebDAV commenté avec mot de passe d'application) ; jamais dans Git ni les journaux |
+| Configuration sauvegardes distantes (identifiants rclone) | Poste de dev | `secrets/backup.conf` (ignoré Git, `pass` en clair) → `~/.config/nixlab/backup.conf` → `/etc/nixlab/backup.conf` (0640 root:wheel, `pass` obscurci, installé par `deploy.sh host`) | INI : blocs `[nom]` actifs = rclone + `path` + `day` (`day` ignoré pour kDrive à versionning serveur) ; `#` ignorés ; gabarit `secrets/backup.conf.example` (LAN seul actif, exemple kDrive WebDAV commenté avec mot de passe d'application) ; jamais dans Git ni les journaux |
 | Destinataire age (clé publique SSH opérateur, ou clé age1…) | Clé SSH du poste | `setup.ps1` copie la clé publique dans `~/.config/nixlab/backup-recipient.pub` → `/etc/nixlab/age-recipient.pub` (0644) par `deploy.sh host` (ou `NIXLAB_OPERATOR_PUBLIC_KEY_FILE` du clone) | Jamais dans Git ; fichier de destinataires age standard (clé SSH ou `age1…` par ligne) |
 | Clé privée de connexion SSH de l'opérateur (ou clé age dédiée) | `bootstrap-windows.ps1` (clé SSH du poste) | Poste opérateur + gestionnaire de mots de passe (escrow) ; **jamais sur l'hôte** | Une seule clé privée contrôle l'accès SSH et le déchiffrement des archives (`age -d -i <clé privée SSH>`) ; indispensable au PRA ; `age` n'utilise pas ssh-agent (fournir le fichier de clé privée) |
 | Clé d'authentification Tailscale (optionnelle) | Console d'administration Tailscale (clé pré-autorisée, réutilisable de préférence) | `secrets/tailscale.authkey` (ignoré Git, gabarit `secrets/tailscale.authkey.example`) → `~/.config/nixlab/tailscale.authkey` (0600, hôte) → `/etc/nixlab/tailscale.authkey` (0600 root, `deploy.sh host`/`tailscale`) | Une seule ligne brute `tskey-auth-…` ; jamais dans Git, le store Nix ni les journaux ; lue par `tailscaled-autoconnect.service` uniquement lors de l'enregistrement, pas à chaque connexion |
@@ -931,7 +955,11 @@ unité de sortie `nixlab-notify@.service`, test manuel
    `/drive/` dans l'URL kDrive), avec `vendor = other`, l'e-mail du compte comme
    `user` et un **mot de passe d'application** (code d'application) Infomaniak
    comme `pass` — le mot de passe du compte ne convient pas ; le générer dans
-   le Manager puis le révoquer s'il devient inutile. Ajout/modification/
+   le Manager puis le révoquer s'il devient inutile. Cette cible kDrive (URL
+   WebDAV, ou backend rclone natif `type = kdrive`) est reconnue
+   automatiquement : le script réutilise le même fichier
+   `nixlab-vaultwarden-full-latest.tar.zst.age` à chaque export (versionning
+   côté Infomaniak), ignore `day` et ne purge jamais la cible. Ajout/modification/
    suppression : éditer `~/.config/nixlab/backup.conf` sur l'hôte puis
    `deploy.sh host` (§4, §8).
 6. (Optionnel) Alertes Telegram : créer un bot dédié via `@BotFather`, envoyer
@@ -1131,7 +1159,12 @@ systemctl list-timers 'nixlab-vault-*'        # planification horaire / quotidie
 - Timers : `nixlab-vault-snapshot.timer` (horaire, 168 snapshots = 7 j) et
   `nixlab-vault-export.timer` (quotidien 02:15 Europe/Paris ; archives
   `nixlab-vaultwarden-full-<AAAAMMJJ>.tar.zst.age` ; rétention par cible dans
-  `/etc/nixlab/backup.conf`).
+  `/etc/nixlab/backup.conf`). Exception kDrive Infomaniak : même fichier
+  `nixlab-vaultwarden-full-latest.tar.zst.age` remplacé chaque jour, versions
+  conservées par le serveur, aucune purge du script. Pour restaurer une version
+  antérieure kDrive, remettre en version courante depuis l'interface kDrive
+  **l'archive et son `.sha256` issus du même export**, puis lancer
+  `restore-archive <cible>` (le script télécharge et vérifie les deux fichiers).
 - Restauration hors site : `sudo nixlab-vault-backup restore-archive <cible>
   <clé-privée-SSH|age> [dossier-sortie]` (`<cible>` = nom de `backup.conf` ou
   fichier `.tar.zst.age`) vérifie SHA-256, déchiffre age, décompresse zstd et
@@ -1236,7 +1269,11 @@ l'étape `deploy.sh` correspondante pour reconstruire l'état sain depuis le dé
 - **Sauvegardes** : snapshot local horaire froid de `nixlab-vaultwarden` (arrêt
   du seul `vaultwarden` + `sync`, redémarrage par trap ; `localKeep` 168 max, 7 j) ;
   cibles rclone hors dépôt dans `/etc/nixlab/backup.conf` (0640 root:wheel ; blocs
-  `[nom]` actifs = rclone + `path` + `day`, `pass` obscurci ; `#` ignorés) ;
+  `[nom]` actifs = rclone + `path` + `day`, `pass` obscurci ; `#` ignorés ;
+  cibles kDrive Infomaniak (`type = kdrive` ou URL WebDAV) : fichier stable
+  `${FULL_PREFIX}-latest.tar.zst.age` écrasé par `copyto` direct, versionné par
+  le serveur, jamais purgé, `day` ignoré ; autres cibles : `.part` + renommage,
+  noms datés + purge `day` limitée aux noms datés) ;
   archives full autonomes chiffrées `age` (`/etc/nixlab/age-recipient.pub` = clé
   publique SSH opérateur ou `age1…`, clé privée jamais sur l'hôte) ;
   `export-daily` refuse un snapshot périmé (`maxSnapshotAgeSeconds`) ;
@@ -1684,5 +1721,5 @@ contraire.
 | **Sans rollback automatique** | Aucune annulation automatique dans le code ; `cleanup.sh` garde toujours courant + précédent ; remise à zéro sur l'hôte puis reconstruction depuis le dépôt. |
 | **Génération de secours** | Génération NixOS précédente (plus grand numéro < courante) conservée par `cleanup.sh` : hôte (profil `/nix/var/nix/profiles/system`, entrée GRUB) et `vault-01` ; rollback manuel (`nixos-rebuild switch --rollback` hôte). |
 | **Snapshot froid** | Snapshot Btrfs COW du volume Vaultwarden pris service `vaultwarden` arrêté (puis `sync`), avec redémarrage systématique du service par trap ; fenêtre d'indisponibilité de quelques secondes. |
-| **Cible distante** | Bloc INI `[nom]` non commenté de `/etc/nixlab/backup.conf` (réglages rclone + `path` + `day`) ; ajout, suppression et modification hors dépôt sans changer le code. |
-| **Archive full** | Export complet autonome (tar → zstd → chiffrement age) du dernier snapshot froid, envoyé quotidiennement à chaque cible active déclarée dans `/etc/nixlab/backup.conf` ; aucune dépendance incrémentale. |
+| **Cible distante** | Bloc INI `[nom]` non commenté de `/etc/nixlab/backup.conf` (réglages rclone + `path` + `day`) ; ajout, suppression et modification hors dépôt sans changer le code. Un backend rclone `type = kdrive` ou une URL WebDAV `*.connect.kdrive.infomaniak.com` active le mode kDrive : fichier stable `-latest`, versionning serveur, aucune purge, `day` ignoré. |
+| **Archive full** | Export complet autonome (tar → zstd → chiffrement age) du dernier snapshot froid, envoyé quotidiennement à chaque cible active déclarée dans `/etc/nixlab/backup.conf` ; aucune dépendance incrémentale. Nom daté pour les cibles classiques, nom stable `-latest` pour kDrive. |
