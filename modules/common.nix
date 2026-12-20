@@ -60,6 +60,11 @@ in
         default = "vault-01";
         description = "Nom de l'instance Incus Vaultwarden.";
       };
+      assistant = lib.mkOption {
+        type = lib.types.str;
+        default = "assistant-01";
+        description = "Nom de l'instance Incus de l'assistant IA (DSH + Telegram).";
+      };
     };
 
     image = {

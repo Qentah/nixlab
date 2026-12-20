@@ -146,7 +146,9 @@ _event_write() { # <kind> <source> <result> <exec_status> <unit_state> <unit_fil
     || die "impossible de sérialiser l'événement $kind/$source"
   tmp="$(mktemp "$inbox/.tmp.XXXXXX")" || die "impossible de créer le fichier temporaire d'événement"
   printf '%s\n' "$json" > "$tmp" || { rm -f "$tmp"; die "impossible d'écrire l'événement $kind/$source"; }
-  chmod 0640 -- "$tmp" 2>/dev/null || true
+  # Fait non secret : lisible par le conteneur assistant (montage lecture seule,
+  # UID décalé) et par les archives ; le dossier reste non inscriptible pour lui.
+  chmod 0644 -- "$tmp" 2>/dev/null || true
   mv -f -- "$tmp" "$inbox/${id}.json" || { rm -f "$tmp"; die "impossible de publier l'événement $kind/$source"; }
   log "événement publié : $kind ($source) → inbox/${id}.json"
 }

@@ -1,5 +1,5 @@
 # Flake du lab NixLab : hôte NixOS + Incus, image de base des conteneurs,
-# et config de l'instance vault-01.
+# et configs des instances vault-01 et assistant-01.
 #
 # Builds utiles :
 #   nix build .#nixosConfigurations.nixlab-base.config.system.build.tarball
@@ -7,6 +7,8 @@
 #   nix build .#nixosConfigurations.vault-01.config.system.build.toplevel
 #       -> clôture système du conteneur vault-01 (copiée dans l'instance
 #          par `nix copy` via deploy.sh configs)
+#   nix build .#nixosConfigurations.assistant-01.config.system.build.toplevel
+#       -> clôture système de l'assistant IA (DSH + Telegram)
 {
   description = "NixLab — homelab NixOS + Incus : Caddy (hôte) + Vaultwarden";
 
@@ -64,6 +66,14 @@
           modules = containerModules ++ [
             vaultwardenModule
             ./containers/vaultwarden/configuration.nix
+          ];
+        };
+
+        # --- Assistant IA : DSH (Beam Contributor) + Telegram ---
+        assistant-01 = lib.nixosSystem {
+          inherit system;
+          modules = containerModules ++ [
+            ./containers/assistant/configuration.nix
           ];
         };
       };

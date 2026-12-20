@@ -1,0 +1,25 @@
+# Configuration DSH de l'assistant NixLab (profil headless).
+# Fournisseur OpenCode Go, modèle gratuit Beam Contributor. La clé n'est
+# jamais ici : elle est résolue depuis l'environnement (OPENCODE_GO_API_KEY,
+# injectée par systemd via /etc/nixlab/assistant.env, 0600 root).
+- insert:
+    - id: llm-pi-ai-opencode-go
+      name: "@deepseek-ai/dsh-llm-pi-ai/provider"
+      config:
+        provider: opencode-go
+        api: openai-completions
+        baseURL: https://opencode.ai/inference/go/openai/v1
+        reasoning: high
+        models:
+          - id: beam-contributor
+            name: Beam Contributor
+            contextWindow: 1048576
+            maxTokens: 131072
+            input:
+              - text
+        apiKeyEnv: OPENCODE_GO_API_KEY
+- id: agent-default-model
+  name: "@deepseek-ai/dsh-agent-default-model"
+  config:
+    provider: opencode-go
+    model: beam-contributor

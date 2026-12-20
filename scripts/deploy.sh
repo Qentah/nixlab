@@ -4,9 +4,9 @@
 # Usage : scripts/deploy.sh <étape>
 #   host        : nixos-rebuild switch de la configuration hôte (homelab-01)
 #   image       : voir scripts/build-image.sh
-#   instances   : crée le volume/instance vault-01 depuis l image
-#   secrets     : génère sur l hôte et distribue le secret Vaultwarden
-#   configs     : déploie le toplevel vault-01 dans l instance
+#   instances   : crée le volume/instance vault-01 et l instance assistant-01
+#   secrets     : génère/distribue les secrets Vaultwarden et assistant
+#   configs     : déploie les toplevels vault-01 et assistant-01
 #   tailscale   : installe la clé Tailscale optionnelle et connecte l'hôte (sans rebuild)
 #   verify      : vérifie le bout en bout (positif + négatif)
 #   all         : host + image + instances + secrets + configs + verify
@@ -278,6 +278,40 @@ step_host() {
     log "configuration Telegram absente : notifications Telegram désactivées (optionnel)"
   fi
 
+  # Clé OpenCode Go (assistant IA, modèle Beam Contributor) : source
+  # ~/.config/nixlab/opencode-go.key, une seule ligne, installée 0600 root.
+  # Sans clé, l'assistant échouera au démarrage (secret requis par son unité).
+  if [ -s "$HOME/.config/nixlab/opencode-go.key" ]; then
+    local oc_src="$HOME/.config/nixlab/opencode-go.key" oc_tmp oc_line oc_count=0
+    oc_tmp="$(mktemp)" || die "impossible de créer un fichier temporaire pour la clé OpenCode Go"
+    chmod 600 "$oc_tmp" || { rm -f "$oc_tmp"; die "impossible de protéger le temporaire OpenCode Go"; }
+    sed 's/\r$//' "$oc_src" > "$oc_tmp" \
+      || { rm -f "$oc_tmp"; die "impossible de lire ~/.config/nixlab/opencode-go.key"; }
+    while IFS= read -r oc_line || [ -n "$oc_line" ]; do
+      case "$oc_line" in '') continue ;; esac
+      oc_count=$((oc_count + 1))
+      if ! [[ "$oc_line" =~ ^[A-Za-z0-9._-]{16,}$ ]]; then
+        rm -f "$oc_tmp"
+        die "~/.config/nixlab/opencode-go.key invalide (une seule ligne de clé attendue) — aucun secret affiché"
+      fi
+    done < "$oc_tmp"
+    if [ "$oc_count" -ne 1 ]; then
+      rm -f "$oc_tmp"
+      die "~/.config/nixlab/opencode-go.key invalide : exactement une ligne attendue — aucun secret affiché"
+    fi
+    sudo install -d -m 0755 /etc/nixlab
+    sudo install -m 0600 -o root -g root "$oc_tmp" /etc/nixlab/opencode-go.key.tmp \
+      || { rm -f "$oc_tmp"; die "impossible d'installer le temporaire de la clé OpenCode Go"; }
+    sudo mv -f /etc/nixlab/opencode-go.key.tmp /etc/nixlab/opencode-go.key \
+      || { rm -f "$oc_tmp"; die "impossible d'activer /etc/nixlab/opencode-go.key"; }
+    rm -f "$oc_tmp"
+    log "clé OpenCode Go installée (/etc/nixlab/opencode-go.key, 0600)"
+  elif sudo test -s /etc/nixlab/opencode-go.key; then
+    log "clé OpenCode Go déjà présente (/etc/nixlab/opencode-go.key)"
+  else
+    log_warn "clé OpenCode Go absente : l'assistant IA ne démarrera pas tant que ~/.config/nixlab/opencode-go.key n'est pas fournie"
+  fi
+
   # Tailscale optionnel : la clé doit être installée avant le switch pour que
   # l'activation puisse démarrer tailscaled-autoconnect. Sans clé, on ne touche
   # à rien (le service amont est neutralisé par ConditionPathExists).
@@ -368,6 +402,28 @@ step_instances() {
 
   log "instance créée. IP :"
   log "  $VAULT_INSTANCE = $(require_instance_ip "$VAULT_INSTANCE")"
+
+  # --- Instance de l'assistant IA : DSH + Telegram ---
+  ensure_instance_running "$ASSISTANT_INSTANCE"
+  wait_instance "$ASSISTANT_INSTANCE"
+  # Le journal d'événements est monté en lecture seule dans l'assistant ;
+  # les fichiers sont 0644 et les dossiers 2775 pour rester lisibles malgré
+  # le décalage d'UID du conteneur non privilégié.
+  if ! incus config device show "$ASSISTANT_INSTANCE" 2>/dev/null | grep -q '^events:'; then
+    incus stop "$ASSISTANT_INSTANCE"
+    sleep 2
+    incus config device add "$ASSISTANT_INSTANCE" events disk \
+      source="$EVENTS_DIR" path="$EVENTS_DIR" readonly=true
+    incus start "$ASSISTANT_INSTANCE"
+    wait_instance "$ASSISTANT_INSTANCE"
+  else
+    log "montage lecture seule du journal d'événements déjà en place sur $ASSISTANT_INSTANCE"
+  fi
+  # Limites modestes : Node/DSH et l'installation npm initiale.
+  incus config set "$ASSISTANT_INSTANCE" limits.memory 1GiB >/dev/null 2>&1 || true
+  incus config set "$ASSISTANT_INSTANCE" limits.cpu 1 >/dev/null 2>&1 || true
+  log "assistant créé. IP :"
+  log "  $ASSISTANT_INSTANCE = $(require_instance_ip "$ASSISTANT_INSTANCE")"
 }
 
 # ============================================================================
@@ -419,6 +475,14 @@ step_configs() {
 
   deploy_one vault-01  "$VAULT_INSTANCE" "$vault_ip"
 
+  if incus info "$ASSISTANT_INSTANCE" >/dev/null 2>&1; then
+    local assistant_ip
+    assistant_ip="$(require_instance_ip "$ASSISTANT_INSTANCE")"
+    deploy_one assistant-01 "$ASSISTANT_INSTANCE" "$assistant_ip"
+  else
+    log_warn "instance $ASSISTANT_INSTANCE absente : assistant non déployé (exécuter deploy.sh instances)"
+  fi
+
   log "configs déployées."
 }
 
@@ -455,6 +519,40 @@ step_secrets() {
   incus restart "$VAULT_INSTANCE"
   wait_instance "$VAULT_INSTANCE"
   log "secret distribué."
+
+  # --- Assistant : réunit le bot Telegram (déjà validé ci-dessus) et la clé
+  # OpenCode Go dans /etc/nixlab/assistant.env (0600 root) dans l'instance.
+  if incus info "$ASSISTANT_INSTANCE" >/dev/null 2>&1; then
+    sudo test -s /etc/nixlab/opencode-go.key \
+      || die "clé OpenCode Go absente (/etc/nixlab/opencode-go.key) : déposer ~/.config/nixlab/opencode-go.key sur l'hôte puis relancer deploy.sh host"
+    local assistant_tmp assistant_token assistant_chat assistant_oc
+    assistant_tmp="$(mktemp)" || die "impossible de créer le temporaire assistant.env"
+    chmod 600 "$assistant_tmp" || { rm -f "$assistant_tmp"; die "impossible de protéger assistant.env"; }
+    assistant_token="$(sudo sed -n 's/^TELEGRAM_BOT_TOKEN=//p' /etc/nixlab/telegram.env | head -n 1)"
+    assistant_chat="$(sudo sed -n 's/^TELEGRAM_CHAT_ID=//p' /etc/nixlab/telegram.env | head -n 1)"
+    assistant_oc="$(sudo tr -d '\r\n' < /etc/nixlab/opencode-go.key)"
+    [[ "$assistant_token" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]] \
+      || { rm -f "$assistant_tmp"; die "TELEGRAM_BOT_TOKEN invalide dans /etc/nixlab/telegram.env — aucun secret affiché"; }
+    [[ "$assistant_chat" =~ ^-?[0-9]+$ ]] \
+      || { rm -f "$assistant_tmp"; die "TELEGRAM_CHAT_ID invalide dans /etc/nixlab/telegram.env — aucun secret affiché"; }
+    [[ "$assistant_oc" =~ ^[A-Za-z0-9._-]+$ ]] \
+      || { rm -f "$assistant_tmp"; die "clé OpenCode Go invalide dans /etc/nixlab/opencode-go.key — aucun secret affiché"; }
+    {
+      printf 'TELEGRAM_BOT_TOKEN=%s\n' "$assistant_token"
+      printf 'TELEGRAM_CHAT_ID=%s\n' "$assistant_chat"
+      printf 'OPENCODE_GO_API_KEY=%s\n' "$assistant_oc"
+    } > "$assistant_tmp" || { rm -f "$assistant_tmp"; die "impossible d'écrire assistant.env"; }
+    incus file push "$assistant_tmp" "$ASSISTANT_INSTANCE/etc/nixlab/assistant.env" \
+      --create-dirs --mode 0600 --uid 0 --gid 0 \
+      || { rm -f "$assistant_tmp"; die "impossible de pousser /etc/nixlab/assistant.env dans $ASSISTANT_INSTANCE"; }
+    rm -f "$assistant_tmp"
+    # Redémarre le service s'il est déjà déployé (rotation de secret) ; sans
+    # unité, le premier `configs` le démarrera.
+    incus exec "$ASSISTANT_INSTANCE" -- systemctl restart nixlab-assistant.service >/dev/null 2>&1 || true
+    log "secrets de l'assistant distribués ($ASSISTANT_INSTANCE/etc/nixlab/assistant.env, 0600)"
+  else
+    log_warn "instance $ASSISTANT_INSTANCE absente : secrets assistant non distribués (exécuter deploy.sh instances)"
+  fi
 }
 
 # ============================================================================
@@ -489,6 +587,30 @@ step_verify() {
   health_check_scheduled_tasks 0
   # Fraîcheur et absence prolongée des sauvegardes (grâce persistée).
   health_check_backup_freshness
+
+  # Assistant IA : service actif (l'installation DSH au premier démarrage peut
+  # prendre quelques dizaines de secondes) et journal monté en lecture seule.
+  log "vérifie l'assistant $ASSISTANT_INSTANCE…"
+  incus info "$ASSISTANT_INSTANCE" >/dev/null 2>&1 \
+    || die "instance $ASSISTANT_INSTANCE absente (exécuter deploy.sh instances puis configs)"
+  local assistant_waited=0 assistant_active=0
+  while [ "$assistant_waited" -lt 420 ]; do
+    if incus exec "$ASSISTANT_INSTANCE" -- systemctl is-active --quiet nixlab-assistant.service >/dev/null 2>&1; then
+      assistant_active=1
+      break
+    fi
+    sleep 3
+    assistant_waited=$((assistant_waited + 3))
+  done
+  [ "$assistant_active" -eq 1 ] \
+    || die "nixlab-assistant.service n'est pas active dans $ASSISTANT_INSTANCE après ${assistant_waited}s — voir « incus exec $ASSISTANT_INSTANCE -- journalctl -u nixlab-assistant -n 80 »"
+  incus exec "$ASSISTANT_INSTANCE" -- bash -c 'test -r /var/lib/nixlab-events/archive' >/dev/null 2>&1 \
+    || die "l'archive /var/lib/nixlab-events/archive n'est pas lisible dans $ASSISTANT_INSTANCE (montage ou permissions)"
+  local assistant_ro
+  assistant_ro="$(incus config device get "$ASSISTANT_INSTANCE" events readonly 2>/dev/null || true)"
+  [ "$assistant_ro" = "true" ] \
+    || die "le montage events de $ASSISTANT_INSTANCE n'est pas en lecture seule (readonly=$assistant_ro)"
+  log "assistant actif, journal d'événements lisible et monté en lecture seule"
   health_lock_release
 
   log "snapshots locaux (informations) :"

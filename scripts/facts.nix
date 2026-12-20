@@ -24,6 +24,7 @@ builtins.concatStringsSep "" [
   (line "VAULT_IP" n.network.vaultIp)
   (line "HOST_LAN_IP" (builtins.getEnv "NIXLAB_SSH_HOST"))
   (line "VAULT_INSTANCE" n.instances.vault)
+  (line "ASSISTANT_INSTANCE" n.instances.assistant)
   (line "VAULTWARDEN_PORT" n.vaultwardenPort)
   (line "INCUS_UI_PORT" n.incusUiPort)
   (line "IMAGE_ALIAS" n.image.alias)

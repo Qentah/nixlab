@@ -114,53 +114,29 @@ else
   pass "trap ignoré (unité systemd de test absente)"
 fi
 
-# --- 2. relais : archive silencieuse, cooldown, retry, dead-letter ---------
-echo "=== 2. relais : politique, cooldown, nouvel essai, dead-letter ==="
+# --- 2. relais archiveur : tous les faits archivés, aucun envoi ------------
+echo "=== 2. relais archiveur : archivage de tous les faits, dead-letter ==="
 bash scripts/event-relay.sh > "$WORK/relay.log" 2>&1 &
 RELAY_PID=$!
 for _ in $(seq 1 50); do grep -q 'relais démarré' "$WORK/relay.log" 2>/dev/null && break; sleep 0.2; done
 grep -q 'relais démarré' "$WORK/relay.log" || { cat "$WORK/relay.log" >&2; fail "relais non démarré"; }
 
-# Tous les faits déjà présents (health.ok, trap unit.failed) sont traités :
-# le trap éventuel déclenche un envoi (socat), health.ok reste silencieux.
+# Tous les faits déjà présents (health.ok, trap unit.failed éventuel) sont
+# archivés sans aucun appel au socket de notification : la notification
+# appartient désormais à l'assistant (tests/assistant.sh).
 wait_until "inbox vidé après démarrage du relais" inbox_empty
-socat_count="$(wc -l < "$FAKE_SOCAT_LOG")"
-if [ "$socat_count" -ge 1 ]; then
-  grep -q '"kind":"unit.failed"' "$FAKE_SOCAT_LOG" || fail "socat n'a pas reçu l'événement unit.failed"
-  pass "unit.failed transmis au service de notification"
-fi
-silent_before="$(wc -l < "$FAKE_SOCAT_LOG")"
+grep -q '"kind":"health.ok"' "$WORK/events/archive"/*/*/*.json || fail "health.ok absent de l'archive"
+[ "$(wc -l < "$FAKE_SOCAT_LOG")" -eq 0 ] || fail "le relais archiveur ne doit plus appeler socat"
 
-# health.ok silencieux
+# health.ok et unit.failed sont tous deux archivés sans envoi
 : > "$WORK/events/inbox/.keep"
 bash scripts/event.sh publish health.ok nixlab-health.service >/dev/null
-sleep 2.2
-[ "$(wc -l < "$FAKE_SOCAT_LOG")" -eq "$silent_before" ] || fail "health.ok ne doit pas réveiller le service d'envoi"
-pass "health.ok archivé sans notification"
-
-# unit.failed d'une source jamais notifiée : un seul envoi puis cooldown
-bash scripts/event.sh publish unit.failed nixlab-relay-test.service >/dev/null
-wait_until "archivage de unit.failed" inbox_empty
-after_first="$(wc -l < "$FAKE_SOCAT_LOG")"
-[ "$after_first" -eq $((silent_before + 1)) ] || fail "envoi unique attendu (reçu $after_first)"
-bash scripts/event.sh publish unit.failed nixlab-relay-test.service >/dev/null
-sleep 2.2
-[ "$(wc -l < "$FAKE_SOCAT_LOG")" -eq "$after_first" ] || fail "cooldown non respecté (envoi supplémentaire)"
-grep -q 'dernière notification\|déjà notifiée\|déjà envoyée' "$WORK/relay.log" || grep -q 'cooldown' "$WORK/relay.log" \
-  || fail "journal du relais sans trace de cooldown"
-pass "cooldown par source appliqué (deuxième unit.failed ignoré)"
-
-# envoi en échec : l'événement reste dans inbox, puis repart quand OK revient
-echo err > "$FAKE_SOCAT_MODE_FILE"
-bash scripts/event.sh publish unit.failed nixlab-relay-fault.service >/dev/null
-sleep 0.8
-[ "$(find "$WORK/events/inbox" -name '*.json' | wc -l)" -ge 1 ] \
-  || { echo err > "$FAKE_SOCAT_MODE_FILE"; fail "un échec d'envoi doit conserver l'événement dans inbox"; }
-echo ok > "$FAKE_SOCAT_MODE_FILE"
-wait_until "archivage après retour en succès" inbox_empty
-grep -q '"source":"nixlab-relay-fault.service"' "$WORK/events/archive"/*/*/*.json \
-  || fail "événement fautif absent de l'archive"
-pass "échec d'envoi conservé puis renvoyé avec succès"
+bash scripts/event.sh publish unit.failed nixlab-relay-test.service "cause test" >/dev/null
+wait_until "archivage de health.ok et unit.failed" inbox_empty
+grep -q '"kind":"health.ok"' "$WORK/events/archive"/*/*/*.json || fail "health.ok absent de l'archive"
+grep -q '"kind":"unit.failed"' "$WORK/events/archive"/*/*/*.json || fail "unit.failed absent de l'archive"
+[ "$(wc -l < "$FAKE_SOCAT_LOG")" -eq 0 ] || fail "le relais archiveur ne doit pas notifier"
+pass "health.ok et unit.failed archivés sans notification par le relais"
 
 # JSON invalide → dead-letter
 printf '{"schema":1,"kind":\n' > "$WORK/events/inbox/zzzz-invalide.json"
