@@ -28,3 +28,7 @@ docs/
 
 # État local de l'outil (sessions, rollback)
 .dsh/
+
+# Worktrees locaux et artefacts de planification (jamais commités)
+.worktrees/
+.superpowers/
