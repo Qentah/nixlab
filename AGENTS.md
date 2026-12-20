@@ -330,7 +330,10 @@ Poste opérateur (Windows)
   `ProtectHome=yes`, `NoNewPrivileges`, capacités vidées, filtres d'appels
   système et familles réseau limitées à `AF_UNIX`/`AF_INET`/`AF_INET6` ; sans
   fichier `/etc/nixlab/telegram.env` non vide, `ConditionFileNotEmpty` saute
-  l'unité sans échec. Le message court contient hôte, unité, `Result`,
+  l'unité sans échec. Le fichier `/etc/nixlab/telegram.env` doit rester `0600`
+  root (aucun bit groupe/autres) ; sous systemd, `LoadCredential` en fournit
+  une copie `0440` au service, que le script accepte (seuls les droits
+  « autres » y sont refusés). Le message court contient hôte, unité, `Result`,
   `ExecMainStatus`, heure et commande `journalctl` ; aucun extrait de journal ni
   secret. `nixlab-notify --test` envoie un message de test sans lire ni
   modifier l'état. Le jeton n'est jamais dans les arguments de `curl` ni dans
@@ -709,6 +712,10 @@ d'exploitation :
   (0600, `StateDirectory` géré par systemd pour `DynamicUser`), contient
   `LAST_SENT_<UNITÉ>=<epoch>` par unité ; mis à jour atomiquement via fichier
   temporaire + `mv`, sous le verrou `/var/lib/nixlab-notify/notify.lock` ; non secret.
+  Le secret source `/etc/nixlab/telegram.env` reste `0600 root` ; la copie
+  éphémère créée par systemd (`LoadCredential`, `0440` dans
+  `/run/credentials/nixlab-notify@….service/`) est acceptée par
+  `scripts/notify.sh` car elle n'est lisible que par le service.
   `/etc/nixlab/telegram.env` n'est pas créé par tmpfiles : sans lui, l'unité
   `nixlab-notify@` est sautée par `ConditionFileNotEmpty` ; rotater = remplacer
   le fichier dans `~/.config/nixlab/` sur l'hôte puis `deploy.sh host`.

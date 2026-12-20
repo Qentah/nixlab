@@ -57,16 +57,24 @@ _notify_require_tools() {
 # Lit et valide le fichier de configuration sans jamais afficher ses valeurs.
 _notify_load_config() {
   local env_file="$_NIXLAB_NOTIFY_ENV_FILE"
-  local mode line key value
+  local mode line key value from_credential=0
   # Sous systemd, LoadCredential fournit une copie lisible par l'utilisateur
   # dynamique du service, sans donner accès au fichier /etc/nixlab.
   if [ -n "${CREDENTIALS_DIRECTORY:-}" ] && [ -r "${CREDENTIALS_DIRECTORY}/telegram.env" ]; then
     env_file="${CREDENTIALS_DIRECTORY}/telegram.env"
+    from_credential=1
   fi
   [ -f "$env_file" ] || die "configuration Telegram absente ($env_file) : renseigner secrets/telegram.env et redéployer"
   [ -r "$env_file" ] || die "configuration Telegram illisible ($env_file)"
   mode="$(stat -c '%a' "$env_file")" || die "impossible de lire les permissions de $env_file"
-  if (( 8#$mode & 077 )); then
+  # systemd crée le fichier de LoadCredential en 0440 (lisible par le groupe
+  # du service) : seuls les droits « autres » sont interdits sur cette copie.
+  # Le fichier /etc/nixlab d'origine doit rester 0600/0400 (aucun bit groupe).
+  if [ "$from_credential" -eq 1 ]; then
+    if (( 8#$mode & 007 )); then
+      die "permissions trop larges pour la copie du secret $env_file (reçu 0$mode)"
+    fi
+  elif (( 8#$mode & 077 )); then
     die "permissions trop larges pour $env_file (0600 attendu, reçu 0$mode)"
   fi
 
