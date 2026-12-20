@@ -1,6 +1,6 @@
 # Journal d'événements NixLab et relais d'archivage.
 #
-# - dossier partagé /var/lib/nixlab-events (2770 root:nixlab-events) :
+# - dossier partagé /var/lib/nixlab-events (2775 root:nixlab-events) :
 #   inbox/ (faits publiés, un fichier JSON immuable par fait), archive/
 #   (faits traités, arborescence AAAA/MM, rétention nixlab.events.archiveDays),
 #   dead-letter/ (événements invalides). Le dossier est monté en lecture seule
@@ -12,7 +12,7 @@
 # - `nixlab-event-relay` (scripts/event-relay.sh) est un service longue durée
 #   sans réseau ni secret : il archive les faits de inbox/ vers archive/ (ou
 #   dead-letter/) et ne notifie plus : l'assistant lit l'archive et applique
-#   la politique (avertissements/erreurs, cooldown) ;
+#   la politique (avertissements/erreurs, cooldown par source+gravité, backoff) ;
 # - `nixlab-event-trap@.service` est un oneshot sandboxé (DynamicUser, groupe
 #   nixlab-events, lecture seule du journal) qui publie l'échec d'une unité.
 { config, lib, pkgs, ... }:
@@ -85,7 +85,7 @@ in
   ];
 
   # Publication d'un événement unit.failed (déclenchée par OnFailure= des
-  # unités de santé, sauvegarde et surveillance ; voir notify.nix).
+  # unités de santé, sauvegarde et surveillance ; hooks en fin de fichier).
   systemd.services."nixlab-event-trap@" = {
     description = "Publication d'un événement d'échec pour %i";
     serviceConfig = {
@@ -136,7 +136,10 @@ in
       DynamicUser = true;
       SupplementaryGroups = [ eventsGroup ];
       ReadWritePaths = [ eventsDir ];
-      UMask = "0007";
+      # 0002 : les dossiers AAAA/MM créés par le relais naissent en 2775
+      # (setgid hérité de archive/, groupe nixlab-events) et restent lisibles
+      # par l'assistant monté en lecture seule sous un UID décalé.
+      UMask = "0002";
       NoNewPrivileges = true;
       CapabilityBoundingSet = "";
       AmbientCapabilities = "";
@@ -158,4 +161,21 @@ in
       SystemCallFilter = [ "@system-service" ];
     };
   };
+
+  # Hooks d'échec : publient un fait unit.failed dans le journal
+  # d'événements ; l'assistant lit l'archive et notifie selon sa politique
+  # (avertissements/erreurs, cooldown par source+gravité, backoff).
+  systemd.services.nixlab-health.unitConfig.OnFailure = "nixlab-event-trap@%n.service";
+  systemd.services.nixlab-health-deep.unitConfig.OnFailure = "nixlab-event-trap@%n.service";
+  systemd.services.nixlab-vault-snapshot.unitConfig.OnFailure = "nixlab-event-trap@%n.service";
+  systemd.services.nixlab-vault-export.unitConfig.OnFailure = "nixlab-event-trap@%n.service";
+  systemd.services.nixlab-schedule-watchdog.unitConfig.OnFailure = "nixlab-event-trap@%n.service";
+
+  # Les minuteries elles-mêmes peuvent échouer (déclenchement impossible) :
+  # même mécanisme, avec un libellé « minuterie » dans le message.
+  systemd.timers.nixlab-health.unitConfig.OnFailure = "nixlab-event-trap@%n.service";
+  systemd.timers.nixlab-health-deep.unitConfig.OnFailure = "nixlab-event-trap@%n.service";
+  systemd.timers.nixlab-vault-snapshot.unitConfig.OnFailure = "nixlab-event-trap@%n.service";
+  systemd.timers.nixlab-vault-export.unitConfig.OnFailure = "nixlab-event-trap@%n.service";
+  systemd.timers.nixlab-schedule-watchdog.unitConfig.OnFailure = "nixlab-event-trap@%n.service";
 }

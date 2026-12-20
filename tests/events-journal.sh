@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# Régression locale du journal d'événements, du relais et du service d'envoi.
+# Régression locale du journal d'événements et de l'archiveur.
 #
-# À exécuter sur l'hôte NixLab depuis la racine du dépôt (nix + jq requis,
-# aucun envoi Telegram réel, aucun systemd démarré) :
+# À exécuter depuis la racine du dépôt (bash, jq ; aucun Nix réel, aucun envoi
+# Telegram, aucun systemd démarré) :
 #   bash tests/events-journal.sh
-# Les binaires `socat` et `curl` sont remplacés par des doublures locales ;
-# le dossier d'événements, l'état du relais et le secret Telegram sont dans
-# un répertoire temporaire supprimé en sortie.
+# `nix` est remplacé par une doublure locale des constantes du flake ; le
+# dossier d'événements est dans un répertoire temporaire supprimé en sortie.
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -29,9 +28,9 @@ trap cleanup EXIT
 fail() { echo "ECHEC: $*" >&2; exit 1; }
 pass() { echo "OK: $*"; }
 wait_until() { # <description> <commande...>
-  local desc="$1" i
+  local desc="$1"
   shift
-  for i in $(seq 1 100); do
+  for _ in $(seq 1 100); do
     if "$@"; then return 0; fi
     sleep 0.2
   done
@@ -39,52 +38,52 @@ wait_until() { # <description> <commande...>
 }
 inbox_empty() { [ -z "$(find "$WORK/events/inbox" -name '*.json' -print -quit)" ]; }
 
-mkdir -p "$WORK/bin" "$WORK/events/inbox"
-cat > "$WORK/bin/socat" <<'FAKE'
-#!/usr/bin/env bash
-data="$(cat)"
-printf '%s\n' "$data" >> "${FAKE_SOCAT_LOG:?}"
-mode="$(cat "${FAKE_SOCAT_MODE_FILE:?}" 2>/dev/null || echo ok)"
-if [ "$mode" = "err" ]; then printf 'ERR\n'; else printf 'OK\n'; fi
-exit 0
-FAKE
-cat > "$WORK/bin/curl" <<'FAKE'
-#!/usr/bin/env bash
-out=""
-args=("$@")
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    --output) out="$2"; shift 2 ;;
-    *) shift ;;
-  esac
-done
-printf '%s\n' "${args[*]}" >> "${FAKE_CURL_LOG:?}"
-if [ "${FAKE_CURL_MODE:-ok}" = "fail" ]; then
-  printf '{"ok":false,"description":"refus de test"}' > "$out"
-  printf '400'
-  exit 0
-fi
-printf '{"ok":true,"result":{"message_id":1}}' > "$out"
-printf '200'
-exit 0
-FAKE
-chmod +x "$WORK/bin/socat" "$WORK/bin/curl"
-printf 'TELEGRAM_BOT_TOKEN=123456789:TESTTOKENSECRET\nTELEGRAM_CHAT_ID=987654321\n' > "$WORK/telegram.env"
-chmod 0600 "$WORK/telegram.env"
+mkdir -p "$WORK/bin" "$WORK/events/inbox" "$WORK/events/archive" "$WORK/events/dead-letter"
+# Comme tmpfiles sur l'hôte : dossier partagé setgid lisible par l'assistant.
+chmod 2775 "$WORK/events" "$WORK/events/inbox" "$WORK/events/archive" "$WORK/events/dead-letter"
 
-export NIXLAB_SSH_HOST="${NIXLAB_SSH_HOST:-10.64.1.127}"
-export PATH="$WORK/bin:/run/current-system/sw/bin:$PATH"
+# Doublure hermétique de `nix eval --raw --impure --file scripts/facts.nix` :
+# mêmes constantes que modules/common.nix, sans Nix ni évaluation du flake.
+cat > "$WORK/bin/nix" <<'FAKE'
+#!/usr/bin/env bash
+cat <<'FACTS'
+: "${BRIDGE:="incusbr0"}"
+: "${SUBNET:="10.20.10.0/24"}"
+: "${GATEWAY:="10.20.10.1"}"
+: "${VAULT_IP:="10.20.10.20"}"
+: "${HOST_LAN_IP:="10.64.1.127"}"
+: "${VAULT_INSTANCE:="vault-01"}"
+: "${ASSISTANT_INSTANCE:="assistant-01"}"
+: "${VAULTWARDEN_PORT:="8222"}"
+: "${INCUS_UI_PORT:="8443"}"
+: "${IMAGE_ALIAS:="nixlab-nixos"}"
+: "${VOLUME_NAME:="nixlab-vaultwarden"}"
+: "${POOL:="nixlab-btrfs"}"
+: "${SNAPSHOT_PREFIX:="nixlab-hourly"}"
+: "${FULL_PREFIX:="nixlab-vaultwarden-full"}"
+: "${LOCAL_KEEP:="168"}"
+: "${MAX_SNAPSHOT_AGE:="7200"}"
+: "${MAX_ARCHIVE_AGE:="93600"}"
+: "${DISK_WARN_PERCENT:="80"}"
+: "${DISK_CRITICAL_PERCENT:="90"}"
+: "${TLS_WARN_DAYS:="14"}"
+: "${MAX_LIGHT_AGE:="2700"}"
+: "${MAX_DEEP_AGE:="648000"}"
+: "${MAX_WATCHDOG_AGE:="1200"}"
+: "${NOTIFY_COOLDOWN_SECONDS:="21600"}"
+: "${EVENTS_DIR:="/var/lib/nixlab-events"}"
+: "${EVENT_ARCHIVE_DAYS:="30"}"
+: "${ADMIN_USER:="admin"}"
+: "${VAULT_PUBLIC_URL:="https://vault.nixlab.qenta.fr:443"}"
+: "${INCUS_PUBLIC_URL:="https://incus.nixlab.qenta.fr:8443"}"
+FACTS
+FAKE
+chmod +x "$WORK/bin/nix"
+
+export PATH="$WORK/bin:$PATH"
 export NIXLAB_EVENTS_DIR="$WORK/events"
-export NIXLAB_EVENT_RELAY_STATE_FILE="$WORK/relay-state.env"
-export NIXLAB_NOTIFY_SOCKET="$WORK/notify.sock"
 export NIXLAB_EVENT_RELAY_POLL_SECONDS=1
-export NIXLAB_EVENT_RELAY_RETRY_SECONDS=1
-export NOTIFY_COOLDOWN_SECONDS=21600
 export EVENT_ARCHIVE_DAYS=30
-export FAKE_SOCAT_LOG="$WORK/socat.log"
-export FAKE_SOCAT_MODE_FILE="$WORK/socat.mode"
-echo ok > "$FAKE_SOCAT_MODE_FILE"
-: > "$FAKE_SOCAT_LOG"
 
 # --- 1. publication et schéma du journal -----------------------------------
 echo "=== 1. publication (health.ok, unit.failed avec causes) ==="
@@ -114,28 +113,45 @@ else
   pass "trap ignoré (unité systemd de test absente)"
 fi
 
-# --- 2. relais archiveur : tous les faits archivés, aucun envoi ------------
-echo "=== 2. relais archiveur : archivage de tous les faits, dead-letter ==="
-bash scripts/event-relay.sh > "$WORK/relay.log" 2>&1 &
+# --- 2. relais archiveur sous umask restrictif : modes et lisibilité --------
+echo "=== 2. relais archiveur : archivage de tous les faits, dead-letter, modes ==="
+# Umask restrictif (celui de l'ancien service) : le relais doit produire des
+# dossiers AAAA/MM en 2775 et les faits déplacés rester en 0644, lisibles par
+# l'assistant monté en lecture seule sous un UID décalé.
+( umask 0077; exec bash scripts/event-relay.sh ) > "$WORK/relay.log" 2>&1 &
 RELAY_PID=$!
 for _ in $(seq 1 50); do grep -q 'relais démarré' "$WORK/relay.log" 2>/dev/null && break; sleep 0.2; done
 grep -q 'relais démarré' "$WORK/relay.log" || { cat "$WORK/relay.log" >&2; fail "relais non démarré"; }
 
-# Tous les faits déjà présents (health.ok, trap unit.failed éventuel) sont
-# archivés sans aucun appel au socket de notification : la notification
-# appartient désormais à l'assistant (tests/assistant.sh).
 wait_until "inbox vidé après démarrage du relais" inbox_empty
-grep -q '"kind":"health.ok"' "$WORK/events/archive"/*/*/*.json || fail "health.ok absent de l'archive"
-[ "$(wc -l < "$FAKE_SOCAT_LOG")" -eq 0 ] || fail "le relais archiveur ne doit plus appeler socat"
+archive_root="$WORK/events/archive"
+year_dir="$archive_root/$(date -u +%Y)"
+month_dir="$year_dir/$(date -u +%m)"
+[ -d "$month_dir" ] || fail "dossier d'archive AAAA/MM absent : $month_dir"
+grep -q '"kind":"health.ok"' "$month_dir"/*.json || fail "health.ok absent de l'archive"
+[ "$(stat -c '%a' "$archive_root")" = "2775" ] || fail "mode de archive/ inattendu : $(stat -c '%a' "$archive_root")"
+[ "$(stat -c '%a' "$year_dir")" = "2775" ] || fail "mode du dossier année inattendu : $(stat -c '%a' "$year_dir") (2775 attendu sous umask restrictif)"
+[ "$(stat -c '%a' "$month_dir")" = "2775" ] || fail "mode du dossier mois inattendu : $(stat -c '%a' "$month_dir") (2775 attendu sous umask restrictif)"
+archived_file="$(find "$month_dir" -maxdepth 1 -type f -name '*.json' | head -n 1)"
+[ -n "$archived_file" ] || fail "aucun fait archivé dans $month_dir"
+[ "$(stat -c '%a' "$archived_file")" = "644" ] || fail "mode du fait archivé inattendu : $(stat -c '%a' "$archived_file") (0644 attendu)"
+# Lecture effective par le propriétaire + bits « other » r/x vérifiés ci-dessus.
+[ -r "$archived_file" ] || fail "fait archivé illisible"
+pass "relais sous umask 0077 : archive/AAAA/MM en 2775, faits déplacés en 0644 lisibles"
 
 # health.ok et unit.failed sont tous deux archivés sans envoi
 : > "$WORK/events/inbox/.keep"
-bash scripts/event.sh publish health.ok nixlab-health.service >/dev/null
-bash scripts/event.sh publish unit.failed nixlab-relay-test.service "cause test" >/dev/null
+# Publication sous umask restrictif : event.sh doit produire des faits 0644
+# (lisibles par l'assistant) que le déplacement du relais conserve tels quels.
+( umask 0077; bash scripts/event.sh publish health.ok nixlab-health.service >/dev/null )
+( umask 0077; bash scripts/event.sh publish unit.failed nixlab-relay-test.service "cause test" >/dev/null )
 wait_until "archivage de health.ok et unit.failed" inbox_empty
-grep -q '"kind":"health.ok"' "$WORK/events/archive"/*/*/*.json || fail "health.ok absent de l'archive"
-grep -q '"kind":"unit.failed"' "$WORK/events/archive"/*/*/*.json || fail "unit.failed absent de l'archive"
-[ "$(wc -l < "$FAKE_SOCAT_LOG")" -eq 0 ] || fail "le relais archiveur ne doit pas notifier"
+grep -q '"kind":"health.ok"' "$month_dir"/*.json || fail "health.ok absent de l'archive"
+grep -q '"kind":"unit.failed"' "$month_dir"/*.json || fail "unit.failed absent de l'archive"
+while IFS= read -r archived; do
+  [ -n "$archived" ] || continue
+  [ "$(stat -c '%a' "$archived")" = "644" ] || fail "fait archivé non lisible (0644 attendu) : $archived ($(stat -c '%a' "$archived"))"
+done < <(find "$month_dir" -maxdepth 1 -type f -name '*.json')
 pass "health.ok et unit.failed archivés sans notification par le relais"
 
 # JSON invalide → dead-letter
@@ -143,52 +159,8 @@ printf '{"schema":1,"kind":\n' > "$WORK/events/inbox/zzzz-invalide.json"
 wait_until "déplacement en dead-letter" test -f "$WORK/events/dead-letter/zzzz-invalide.json"
 pass "événement invalide isolé en dead-letter"
 
-# --- 3. service d'envoi (notify) avec fausse configuration Telegram --------
-echo "=== 3. nixlab-notify : rendu, protocole, échappement, jeton hors argv ==="
 kill "$RELAY_PID" 2>/dev/null || true
 wait "$RELAY_PID" 2>/dev/null || true
 RELAY_PID=""
-export NIXLAB_TELEGRAM_ENV_FILE="$WORK/telegram.env"
-export FAKE_CURL_LOG="$WORK/curl.log"
-: > "$FAKE_CURL_LOG"
-export FAKE_CURL_MODE=ok
-
-cat > "$WORK/warn.json" <<'JSON'
-{"schema":1,"id":"test-warn","ts":1797760000,"host":"homelab-01","kind":"unit.failed","source":"nixlab-health-deep.service","result":"exit-code","exec_status":"2","unit_state":"failed","unit_file_state":"linked","triggered_by":"nixlab-health-deep.timer","causes":["capacité hôte : 81% utilisé","test <&> échappé"]}
-JSON
-cat > "$WORK/timer.json" <<'JSON'
-{"schema":1,"id":"test-timer","ts":1797760001,"host":"homelab-01","kind":"unit.failed","source":"nixlab-health.timer","result":"exit-code","exec_status":"1","unit_state":"failed","unit_file_state":"linked","triggered_by":"","causes":["minuterie inactive"]}
-JSON
-
-out="$(bash scripts/notify.sh < "$WORK/warn.json" 2>"$WORK/notify1.err")" || fail "notify a échoué sur un avertissement valide"
-[ "$out" = "OK" ] || fail "protocole stdout attendu OK, reçu « $out »"
-grep -q 'Avertissement (code 2)' "$FAKE_CURL_LOG" || fail "libellé avertissement code 2 absent"
-grep -q 'Planification : <code>nixlab-health-deep.timer</code>' "$FAKE_CURL_LOG" || fail "minuterie déclencheuse absente"
-grep -q 'test &lt;&amp;&gt; échappé' "$FAKE_CURL_LOG" || fail "échappement HTML absent"
-grep -q 'TESTTOKENSECRET' "$FAKE_CURL_LOG" && fail "le jeton Telegram apparaît dans les arguments de curl"
-pass "avertissement deep rendu (HTML échappé, planification, jeton hors argv)"
-
-out="$(bash scripts/notify.sh < "$WORK/timer.json" 2>/dev/null)" || fail "notify a échoué sur une minuterie"
-[ "$out" = "OK" ] || fail "protocole stdout attendu OK pour minuterie"
-grep -q 'Minuterie en échec' "$FAKE_CURL_LOG" || fail "note de minuterie en échec absente"
-pass "minuterie en échec rendue avec sa note"
-
-set +e
-out="$(printf '{"schema":1,"kind":"health.ok","source":"x"}' | bash scripts/notify.sh 2>/dev/null)"
-rc=$?
-set -e
-[ "$rc" -eq 1 ] && [ "$out" = "ERR" ] || fail "événement non notifiable : ERR/1 attendu (reçu rc=$rc out=$out)"
-pass "événement non notifiable refusé sans envoi"
-
-set +e
-out="$(FAKE_CURL_MODE=fail bash scripts/notify.sh < "$WORK/warn.json" 2>"$WORK/notify-fail.err")"
-rc=$?
-set -e
-[ "$rc" -eq 1 ] && [ "$out" = "ERR" ] || fail "refus Telegram : ERR/1 attendu (reçu rc=$rc out=$out)"
-pass "refus Telegram propagé au relais (ERR, code 1)"
-
-out="$(bash scripts/notify.sh --test 2>/dev/null)" || fail "notify --test a échoué"
-printf '%s\n' "$out" | grep -q 'message de test Telegram envoyé' || fail "notify --test n'a pas journalisé son succès"
-pass "notify --test opérationnel sans état"
 
 echo "TOUS LES TESTS DU JOURNAL D'ÉVÉNEMENTS SONT PASSÉS"

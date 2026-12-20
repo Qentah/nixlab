@@ -58,8 +58,13 @@ _relay_require_tools() {
 }
 
 _relay_mkdir_archive() { # <AAAA> <MM>
-  local dir="$_RELAY_ARCHIVE/$1/$2"
+  local year_dir="$_RELAY_ARCHIVE/$1" dir="$_RELAY_ARCHIVE/$1/$2"
   mkdir -p -- "$dir" || die "impossible de créer le dossier d'archive $dir"
+  # 2775 (setgid, groupe nixlab-events) : le conteneur assistant lit l'archive
+  # avec un UID décalé. Le service relais utilise UMask=0002 pour que ses
+  # créations naissent déjà en 2775 ; le chmod reste best effort pour un
+  # dossier préexistant créé par un autre DynamicUser (UID différent).
+  chmod 2775 -- "$year_dir" "$dir" 2>/dev/null || true
 }
 
 _relay_archive_event() { # <fichier> <année> <mois>

@@ -10,16 +10,23 @@
 #   *.failed, *.warning, *.warn, *.error ou *.critical. Les faits *.ok
 #   (health.ok, deep.ok, watchdog.ok) restent silencieux et servent de contexte
 #   à l'IA ;
-# - applique le cooldown NOTIFY_COOLDOWN_SECONDS par source (état local) ;
+# - applique le cooldown NOTIFY_COOLDOWN_SECONDS par source et gravité/statut
+#   (état local) : une escalade code 2 → code 1 n'est jamais masquée ;
+# - en cas d'échec d'envoi, garde le curseur sur le premier événement en échec
+#   et réessaie avec un backoff (1 min, 5 min, 15 min, puis 1 h par défaut),
+#   sans abandon ; les messages Telegram utilisateur restent traités entre-temps ;
 # - ne notifie pas le passé au premier démarrage (curseur initialisé au dernier
 #   événement archivé).
 #
 # Deux modes d'exécution :
 #   - paquet Nix `nixlab-assistant` (containers/assistant/configuration.nix) ;
 #   - dépôt : `bash scripts/assistant.sh` (source lab.env + lib.sh).
-# Le jeton Telegram n'est jamais passé en argument ni transmis à DSH ;
-# OPENCODE_GO_API_KEY reste dans l'environnement de DSH (Headless désactive le
-# store de credentials géré et lit cette variable).
+# Secrets : les valeurs de l'EnvironmentFile sont capturées dans des variables
+# shell non exportées puis retirées de l'environnement avant `npm install` et
+# les appels DSH. OPENCODE_GO_API_KEY n'est transmise qu'au processus DSH
+# (Headless désactive le store de credentials géré et lit cette variable) ;
+# le jeton Telegram n'est jamais passé en argument ni écrit dans un fichier
+# temporaire (configuration curl lue via un descripteur de processus).
 set -euo pipefail
 
 LOG_PREFIX="${LOG_PREFIX:-assistant}"
@@ -43,6 +50,7 @@ _DSH_VERSION="${NIXLAB_ASSISTANT_DSH_VERSION:-0.3.0-rc.4}"
 _DSH_BIN="${NIXLAB_ASSISTANT_DSH_BIN:-}"
 _ARCHIVE="${NIXLAB_EVENT_ARCHIVE:-${EVENTS_DIR:-/var/lib/nixlab-events}/archive}"
 _COOLDOWN="${NOTIFY_COOLDOWN_SECONDS:-21600}"
+_EVENT_BACKOFF_BASE="${NIXLAB_ASSISTANT_EVENT_BACKOFF_BASE:-60}"
 _TG_POLL_TIMEOUT="${NIXLAB_ASSISTANT_POLL_TIMEOUT:-5}"
 _DSH_TIMEOUT="${NIXLAB_ASSISTANT_DSH_TIMEOUT:-900}"
 # Défaut DSH des nouvelles sessions (sous-agents compris) ; le drapeau de
@@ -53,9 +61,11 @@ _TG_BASE="https://api.telegram.org"
 _MAX_LOOPS="${NIXLAB_ASSISTANT_MAX_LOOPS:-0}"
 _LOOP_SLEEP="${NIXLAB_ASSISTANT_LOOP_SLEEP:-0.2}"
 _TYPING_INTERVAL="${NIXLAB_ASSISTANT_TYPING_INTERVAL:-4}"
-_MAX_EVENT_ATTEMPTS=3
 _LAST_REPLY_FILE=""
 _TYPING_PID=""
+_TG_TOKEN=""
+_TG_CHAT_ID=""
+_OPENCODE_GO_API_KEY=""
 
 usage() {
   cat <<'USAGE'
@@ -73,7 +83,7 @@ _assistant_require_tools() {
     require_cmd "$tool"
   done
   local var
-  for var in _COOLDOWN _TG_POLL_TIMEOUT _DSH_TIMEOUT _MAX_LOOPS _TYPING_INTERVAL; do
+  for var in _COOLDOWN _EVENT_BACKOFF_BASE _TG_POLL_TIMEOUT _DSH_TIMEOUT _MAX_LOOPS _TYPING_INTERVAL; do
     case "${!var}" in ''|*[!0-9]*) die "valeur numérique invalide pour ${var#_}" ;; esac
   done
   [ "$_TG_POLL_TIMEOUT" -ge 0 ] || die "NIXLAB_ASSISTANT_POLL_TIMEOUT doit être positif ou nul"
@@ -81,15 +91,24 @@ _assistant_require_tools() {
   [ "$_TYPING_INTERVAL" -ge 1 ] || die "NIXLAB_ASSISTANT_TYPING_INTERVAL doit être au moins 1"
 }
 
+# Capture les secrets dans des variables shell non exportées, puis les retire
+# de l'environnement : npm et DSH ne les héritent pas par défaut.
+_assistant_capture_secrets() {
+  _TG_TOKEN="${TELEGRAM_BOT_TOKEN:-}"
+  _TG_CHAT_ID="${TELEGRAM_CHAT_ID:-}"
+  _OPENCODE_GO_API_KEY="${OPENCODE_GO_API_KEY:-}"
+  unset TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID OPENCODE_GO_API_KEY
+}
+
 _assistant_validate_env() {
-  [ -n "${TELEGRAM_BOT_TOKEN:-}" ] || die "TELEGRAM_BOT_TOKEN absent (fichier /etc/nixlab/assistant.env ?)"
-  [ -n "${TELEGRAM_CHAT_ID:-}" ] || die "TELEGRAM_CHAT_ID absent (fichier /etc/nixlab/assistant.env ?)"
-  [ -n "${OPENCODE_GO_API_KEY:-}" ] || die "OPENCODE_GO_API_KEY absent (fichier /etc/nixlab/assistant.env ?)"
-  [[ "$TELEGRAM_BOT_TOKEN" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]] \
+  [ -n "$_TG_TOKEN" ] || die "TELEGRAM_BOT_TOKEN absent (fichier /etc/nixlab/assistant.env ?)"
+  [ -n "$_TG_CHAT_ID" ] || die "TELEGRAM_CHAT_ID absent (fichier /etc/nixlab/assistant.env ?)"
+  [ -n "$_OPENCODE_GO_API_KEY" ] || die "OPENCODE_GO_API_KEY absent (fichier /etc/nixlab/assistant.env ?)"
+  [[ "$_TG_TOKEN" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]] \
     || die "TELEGRAM_BOT_TOKEN invalide — aucun secret affiché"
-  [[ "$TELEGRAM_CHAT_ID" =~ ^-?[0-9]+$ ]] \
+  [[ "$_TG_CHAT_ID" =~ ^-?[0-9]+$ ]] \
     || die "TELEGRAM_CHAT_ID invalide — aucun secret affiché"
-  [[ "$OPENCODE_GO_API_KEY" =~ ^[A-Za-z0-9._-]+$ ]] \
+  [[ "$_OPENCODE_GO_API_KEY" =~ ^[A-Za-z0-9._-]+$ ]] \
     || die "OPENCODE_GO_API_KEY invalide — aucun secret affiché"
 }
 
@@ -178,8 +197,12 @@ _dsh_call() { # <fichier prompt>
     rc=0
     (
       cd "$_WORKSPACE" || exit 1
-      env -u TELEGRAM_BOT_TOKEN -u TELEGRAM_CHAT_ID -u TELEGRAM_CHAT_ID \
-        timeout "$_DSH_TIMEOUT" "$_DSH_BIN" "${args[@]}" - < "$prompt_file" \
+      # Seule la clé OpenCode Go est transmise, et uniquement à DSH ; les
+      # autres secrets ont été retirés de l'environnement au démarrage. La
+      # clé passe par l'environnement du sous-shell, jamais par argv.
+      unset TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID
+      export OPENCODE_GO_API_KEY="$_OPENCODE_GO_API_KEY"
+      timeout "$_DSH_TIMEOUT" "$_DSH_BIN" "${args[@]}" - < "$prompt_file" \
         > "$out" 2> "$err"
     ) || rc=$?
     if [ "$rc" -ne 0 ]; then
@@ -215,18 +238,18 @@ _dsh_call() { # <fichier prompt>
 
 # --- Telegram ---------------------------------------------------------------
 _tg_get_updates() { # <offset> <fichier réponse>
-  local offset="$1" resp="$2" cfg rc=0
-  cfg="$(mktemp "$_STATE_DIR/tmp/tg-get.XXXXXX")" || return 1
-  chmod 0600 -- "$cfg" 2>/dev/null || true
-  printf 'url = "%s/bot%s/getUpdates?timeout=%s&offset=%s&allowed_updates=%%5B%%22message%%22%%5D"\n' \
-    "$_TG_BASE" "$TELEGRAM_BOT_TOKEN" "$_TG_POLL_TIMEOUT" "$offset" > "$cfg" || { rm -f -- "$cfg"; return 1; }
-  curl -sS --max-time "$((_TG_POLL_TIMEOUT + 15))" --config "$cfg" -o "$resp" || rc=$?
-  rm -f -- "$cfg"
+  local offset="$1" resp="$2" rc=0
+  # Configuration curl via substitution de processus : l'URL (qui contient le
+  # jeton) ne passe ni en argument ni dans un fichier lisible par DSH.
+  curl -sS --max-time "$((_TG_POLL_TIMEOUT + 15))" --config <(
+    printf 'url = "%s/bot%s/getUpdates?timeout=%s&offset=%s&allowed_updates=%%5B%%22message%%22%%5D"\n' \
+      "$_TG_BASE" "$_TG_TOKEN" "$_TG_POLL_TIMEOUT" "$offset"
+  ) -o "$resp" || rc=$?
   return "$rc"
 }
 
 _tg_send_file() { # <fichier texte> ; renvoie 0 si tous les morceaux sont acceptés
-  local text_file="$1" chunk_dir chunk body cfg resp rc=0 n=0
+  local text_file="$1" chunk_dir chunk body resp rc=0 n=0
   [ -s "$text_file" ] || return 1
   chunk_dir="$(mktemp -d "$_STATE_DIR/tmp/tg-send.XXXXXX")" || return 1
   python3 - "$text_file" "$chunk_dir" <<'PY' || { rm -rf -- "$chunk_dir"; return 1; }
@@ -251,18 +274,18 @@ for i, c in enumerate(chunks):
 sys.exit(0 if chunks else 1)
 PY
   body="$(mktemp "$_STATE_DIR/tmp/tg-body.XXXXXX")"
-  cfg="$(mktemp "$_STATE_DIR/tmp/tg-sendcfg.XXXXXX")"
   resp="$(mktemp "$_STATE_DIR/tmp/tg-resp.XXXXXX")"
-  chmod 0600 -- "$body" "$cfg"
-  printf 'url = "%s/bot%s/sendMessage"\n' "$_TG_BASE" "$TELEGRAM_BOT_TOKEN" > "$cfg"
+  chmod 0600 -- "$body"
   for chunk in "$chunk_dir"/chunk.*; do
     [ -e "$chunk" ] || continue
     n=$((n + 1))
-    jq -n --rawfile text "$chunk" --argjson chat "$TELEGRAM_CHAT_ID" \
+    jq -n --rawfile text "$chunk" --argjson chat "$_TG_CHAT_ID" \
       '{chat_id: $chat, text: $text, disable_web_page_preview: true}' > "$body" || { rc=1; break; }
     : > "$resp"
     rc=0
-    curl -sS --max-time 45 --config "$cfg" -H 'Content-Type: application/json' \
+    curl -sS --max-time 45 --config <(
+      printf 'url = "%s/bot%s/sendMessage"\n' "$_TG_BASE" "$_TG_TOKEN"
+    ) -H 'Content-Type: application/json' \
       --data-binary "@$body" -o "$resp" || rc=$?
     if [ "$rc" -ne 0 ] || ! jq -e '.ok == true' "$resp" >/dev/null 2>&1; then
       log_warn "envoi Telegram du morceau $n échoué (curl $rc) : $(jq -r '.description // "réponse invalide"' "$resp" 2>/dev/null | cut -c1-200)"
@@ -270,7 +293,7 @@ PY
       break
     fi
   done
-  rm -rf -- "$chunk_dir" "$body" "$cfg" "$resp"
+  rm -rf -- "$chunk_dir" "$body" "$resp"
   [ "$rc" -eq 0 ] && log "réponse Telegram envoyée ($n morceau(x))"
   return "$rc"
 }
@@ -281,16 +304,16 @@ PY
 # Les échecs de typing sont silencieux : ils ne doivent jamais bloquer la
 # réponse ni polluer le journal.
 _tg_send_typing_once() {
-  local cfg body resp rc=0
-  cfg="$(mktemp "$_STATE_DIR/tmp/tg-typecfg.XXXXXX")" || return 0
-  body="$(mktemp "$_STATE_DIR/tmp/tg-typebody.XXXXXX")" || { rm -f -- "$cfg"; return 0; }
-  resp="$(mktemp "$_STATE_DIR/tmp/tg-typeresp.XXXXXX")" || { rm -f -- "$cfg" "$body"; return 0; }
-  chmod 0600 -- "$cfg" "$body" 2>/dev/null || true
-  printf 'url = "%s/bot%s/sendChatAction"\n' "$_TG_BASE" "$TELEGRAM_BOT_TOKEN" > "$cfg"
-  jq -n --argjson chat "$TELEGRAM_CHAT_ID" '{chat_id: $chat, action: "typing"}' > "$body"
-  curl -sS --max-time 10 --config "$cfg" -H 'Content-Type: application/json' \
+  local body resp
+  body="$(mktemp "$_STATE_DIR/tmp/tg-typebody.XXXXXX")" || return 0
+  resp="$(mktemp "$_STATE_DIR/tmp/tg-typeresp.XXXXXX")" || { rm -f -- "$body"; return 0; }
+  chmod 0600 -- "$body" 2>/dev/null || true
+  jq -n --argjson chat "$_TG_CHAT_ID" '{chat_id: $chat, action: "typing"}' > "$body"
+  curl -sS --max-time 10 --config <(
+    printf 'url = "%s/bot%s/sendChatAction"\n' "$_TG_BASE" "$_TG_TOKEN"
+  ) -H 'Content-Type: application/json' \
     --data-binary "@$body" -o "$resp" >/dev/null 2>&1 || true
-  rm -f -- "$cfg" "$body" "$resp"
+  rm -f -- "$body" "$resp"
   return 0
 }
 
@@ -363,7 +386,7 @@ _process_updates() {
       _reply_error
     fi
     rm -f -- "$prompt"
-  done < <(jq -r --argjson chat "$TELEGRAM_CHAT_ID" '
+  done < <(jq -r --argjson chat "$_TG_CHAT_ID" '
       .result[]?
       | select((.message.chat.id? == $chat)
                and (.message.text? | type == "string" and length > 0))
@@ -386,6 +409,42 @@ _cooldown_key() { # <source>
   printf '%s' "$1" | tr -c 'A-Za-z0-9._@-' '_' | cut -c1-120
 }
 
+# Gravité/statut court pour l'index du cooldown : un code 1 (erreur) et un
+# code 2 (avertissement) d'une même source ont des clés distinctes, pour
+# qu'une escalade ne soit pas masquée par le cooldown de l'avertissement.
+_event_severity() { # <kind> <exec_status>
+  local kind="$1" status="$2"
+  case "$kind" in
+    unit.failed)
+      case "$status" in
+        1) printf 'code1' ;;
+        2) printf 'code2' ;;
+        *) printf 'code%s' "$(printf '%s' "${status:-inconnu}" | tr -c 'A-Za-z0-9' '_' | cut -c1-20)" ;;
+      esac
+      ;;
+    *.error|*.critical) printf 'error' ;;
+    *.warning|*.warn|*.alerte) printf 'warning' ;;
+    *) printf '%s' "${kind##*.}" ;;
+  esac
+}
+
+_cooldown_name() { # <source> <kind> <exec_status>
+  local key
+  key="$(_cooldown_key "$1" | cut -c1-100)"
+  printf '%s-%s' "$key" "$(_cooldown_key "$(_event_severity "$2" "$3")")"
+}
+
+# Délai avant le prochain essai après la tentative <n> : base, 5×base,
+# 15×base, puis 60×base (plafond 1 h avec la base par défaut de 60 s).
+_event_backoff_delay() { # <tentative>
+  case "$1" in
+    1) printf '%s' "$_EVENT_BACKOFF_BASE" ;;
+    2) printf '%s' "$((_EVENT_BACKOFF_BASE * 5))" ;;
+    3) printf '%s' "$((_EVENT_BACKOFF_BASE * 15))" ;;
+    *) printf '%s' "$((_EVENT_BACKOFF_BASE * 60))" ;;
+  esac
+}
+
 _init_event_cursor() {
   [ -e "$_CURSOR_FILE" ] && return 0
   local last=""
@@ -406,12 +465,13 @@ _build_event_prompt() { # <fichier événement> <fichier prompt>
   } > "$prompt"
 }
 
-# Retourne 1 si un envoi a échoué (curseur conservé, nouvel essai au prochain
-# tour ; le fait est abandonné après _MAX_EVENT_ATTEMPTS pour ne pas bloquer
-# les messages suivants).
+# Retourne 1 si un envoi a échoué ou si le premier événement en échec attend
+# encore son prochain essai : le curseur reste sur ce fait et les tours
+# suivants réessaient après backoff, sans abandon. _process_updates passe
+# avant _scan_events : les messages Telegram utilisateur restent traités.
 _scan_events() {
   [ -d "$_ARCHIVE" ] || return 0
-  local file id kind source key last now elapsed attempts prompt rc
+  local file id kind source status cd_key last now elapsed attempts next_retry delay prompt rc
   _CURSOR="$(cat -- "$_CURSOR_FILE" 2>/dev/null | tr -d '[:space:]' || true)"
   while IFS= read -r file; do
     [ -n "$file" ] || continue
@@ -430,25 +490,30 @@ _scan_events() {
       continue
     fi
     source="$(jq -r '.source // "inconnu"' "$file" 2>/dev/null || true)"
-    key="$(_cooldown_key "$source")"
+    status="$(jq -r '.exec_status // ""' "$file" 2>/dev/null || true)"
+    cd_key="$(_cooldown_name "$source" "$kind" "$status")"
     now="$(date +%s)"
-    last="$(cat -- "$_COOLDOWN_DIR/$key" 2>/dev/null | tr -d '[:space:]' || true)"
+    last="$(cat -- "$_COOLDOWN_DIR/$cd_key" 2>/dev/null | tr -d '[:space:]' || true)"
     case "$last" in ''|*[!0-9]*) last=0 ;; esac
     elapsed=$((now - last))
     if [ "$last" -gt 0 ] && [ "$elapsed" -ge 0 ] && [ "$elapsed" -lt "$_COOLDOWN" ]; then
-      log "événement $id ($kind, $source) : alerte déjà envoyée il y a ${elapsed}s (cooldown ${_COOLDOWN}s) — non renvoyée"
+      log "événement $id ($kind, $source, ${cd_key##*-}) : alerte déjà envoyée il y a ${elapsed}s (cooldown ${_COOLDOWN}s) — non renvoyée"
       _advance_cursor "$id"
       continue
     fi
-    attempts="$(_state_read_num "$_ATTEMPTS_DIR/$id" 0)"
+    # Fichier de tentatives : « <tentatives> <prochain_essai_epoch> ».
+    attempts=0
+    next_retry=0
+    if [ -r "$_ATTEMPTS_DIR/$id" ]; then
+      read -r attempts next_retry < "$_ATTEMPTS_DIR/$id" || true
+    fi
+    case "$attempts" in ''|*[!0-9]*) attempts=0 ;; esac
+    case "$next_retry" in ''|*[!0-9]*) next_retry=0 ;; esac
+    if [ "$next_retry" -gt "$now" ]; then
+      log "événement $id ($kind, $source) : nouvel essai dans $((next_retry - now))s (backoff)"
+      return 1
+    fi
     attempts=$((attempts + 1))
-    if [ "$attempts" -gt "$_MAX_EVENT_ATTEMPTS" ]; then
-      log_warn "événement $id ($kind, $source) : abandon après $_MAX_EVENT_ATTEMPTS tentatives"
-      rm -f -- "$_ATTEMPTS_DIR/$id"
-      _advance_cursor "$id"
-      continue
-    fi
-    _state_write "$_ATTEMPTS_DIR/$id" "$attempts"
     prompt="$(mktemp "$_STATE_DIR/tmp/event-prompt.XXXXXX")"
     _build_event_prompt "$file" "$prompt"
     rc=0
@@ -459,13 +524,16 @@ _scan_events() {
       _typing_stop
     fi
     if [ -n "$_LAST_REPLY_FILE" ] && _tg_send_file "$_LAST_REPLY_FILE"; then
-      _state_write "$_COOLDOWN_DIR/$key" "$(date +%s)"
+      _state_write "$_COOLDOWN_DIR/$cd_key" "$(date +%s)"
       rm -f -- "$_ATTEMPTS_DIR/$id"
       _advance_cursor "$id"
-      log "événement $id ($kind, $source) notifié (cooldown ${_COOLDOWN}s)"
+      log "événement $id ($kind, $source, ${cd_key##*-}) notifié (cooldown ${_COOLDOWN}s)"
     else
       rc=1
-      log_warn "notification de l'événement $id ($kind, $source) échouée (tentative $attempts/$_MAX_EVENT_ATTEMPTS) : nouvel essai au prochain tour"
+      delay="$(_event_backoff_delay "$attempts")"
+      next_retry=$(( $(date +%s) + delay ))
+      _state_write "$_ATTEMPTS_DIR/$id" "$attempts $next_retry"
+      log_warn "notification de l'événement $id ($kind, $source) échouée (tentative $attempts) : nouvel essai dans ${delay}s (backoff)"
     fi
     rm -f -- "$prompt"
     [ -n "$_LAST_REPLY_FILE" ] && rm -f -- "$_LAST_REPLY_FILE"
@@ -484,6 +552,7 @@ nixlab_assistant_main() {
     *) usage >&2; die "aucun argument attendu" ;;
   esac
   _assistant_require_tools
+  _assistant_capture_secrets
   _assistant_validate_env
   _assistant_mkdirs
   _assistant_install_templates
@@ -497,7 +566,7 @@ nixlab_assistant_main() {
   _init_event_cursor
   trap '_typing_stop' EXIT
 
-  log "assistant démarré : DSH ${_DSH_VERSION}, modèle beam-contributor (OpenCode Go), archive ${_ARCHIVE}, cooldown ${_COOLDOWN}s"
+  log "assistant démarré : DSH ${_DSH_VERSION}, modèle beam-contributor (OpenCode Go), archive ${_ARCHIVE}, cooldown ${_COOLDOWN}s, backoff ${_EVENT_BACKOFF_BASE}s"
   local loops=0
   while :; do
     _process_updates || true
