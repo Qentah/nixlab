@@ -4,16 +4,17 @@ let
   constants = import ./constants.nix;
 in
 {
-  boot.loader.grub = {
-    enable = true;
-    device = "/dev/sda";
-  };
+  boot.loader.systemd-boot.enable = true;
+  boot.loader.efi.canTouchEfiVariables = true;
 
   networking = {
     hostName = constants.hostname;
     useDHCP = true;
     firewall.enable = true;
   };
+
+  time.timeZone = "Europe/Paris";
+  i18n.defaultLocale = "fr_FR.UTF-8";
 
   nix.settings.experimental-features = [ "nix-command" "flakes" ];
 
