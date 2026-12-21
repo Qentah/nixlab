@@ -8,6 +8,6 @@ rec {
 
   repoDir = "/home/admin/nixlab";
   secretsDir = "${repoDir}/secrets";
-  caddyEnvFile = "${secretsDir}/caddy.env";
-  tailscaleAuthKeyFile = "${secretsDir}/tailscale.authkey";
+  caddyEnvFile = "${secretsDir}/caddy/caddy.env";
+  tailscaleAuthKeyFile = "${secretsDir}/tailscale/tailscale.authkey";
 }
