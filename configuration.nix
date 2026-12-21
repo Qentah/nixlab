@@ -9,10 +9,10 @@ in
     device = "/dev/sda";
   };
 
-  networking.hostName = constants.hostname;
-
-  networking.firewall = {
-    enable = true;
+  networking = {
+    hostName = constants.hostname;
+    useDHCP = true;
+    firewall.enable = true;
   };
 
   nix.settings.experimental-features = [ "nix-command" "flakes" ];

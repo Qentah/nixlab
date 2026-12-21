@@ -1,6 +1,7 @@
 rec {
   hostname = "nixlab";
-  baseDomain = "nixlab.qenta.fr";
+
+  baseDomain = "lab.qenta.fr";
   vaultDomain = "vault.${baseDomain}";
   vaultwardenPort = 8222;
 
