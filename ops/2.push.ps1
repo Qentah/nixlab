@@ -20,10 +20,15 @@ try {
 
     $remote = @'
 set -euo pipefail
-mkdir -p ~/nixlab
-tr -d '\r\n' | base64 -d | tar -xf - -C ~/nixlab
-find ~/nixlab/secrets -type d -exec chmod 700 {} +
-find ~/nixlab/secrets -type f -exec chmod 600 {} +
+dest="$HOME/nixlab"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+tr -d '\r\n' | base64 -d | tar -xf - -C "$tmp"
+find "$tmp/secrets" -type d -exec chmod 700 {} +
+find "$tmp/secrets" -type f -exec chmod 600 {} +
+chmod 755 "$tmp/scripts/"*.sh "$tmp"
+rm -rf -- "$dest"
+mv "$tmp" "$dest"
 '@
     $payload = [Convert]::ToBase64String([IO.File]::ReadAllBytes($archive))
     $payload | & ssh -F $config -o BatchMode=yes -o ConnectTimeout=10 $alias $remote
