@@ -1,0 +1,35 @@
+#Requires -Version 7.0
+
+$ErrorActionPreference = 'Stop'
+$repo = Split-Path -Parent $PSScriptRoot
+$config = Join-Path $repo '.ssh\config'
+$alias = 'nixlab-lite'
+
+# Fichiers suivis (sans .git) + tout secrets/, y compris les fichiers ignorés.
+$tracked = @(& git -C $repo -c core.quotepath=false ls-files)
+if ($LASTEXITCODE -ne 0) { throw 'git ls-files a échoué.' }
+$files = $tracked + @(
+    Get-ChildItem (Join-Path $repo 'secrets') -Recurse -File -Force |
+        ForEach-Object { [IO.Path]::GetRelativePath($repo, $_.FullName).Replace('\', '/') }
+) | Where-Object { $_ } | Sort-Object -Unique
+
+$archive = [IO.Path]::GetTempFileName()
+try {
+    $files | & tar -cf $archive -C $repo -T -
+    if ($LASTEXITCODE -ne 0) { throw "Échec de l'archive (code $LASTEXITCODE)." }
+
+    $remote = @'
+set -euo pipefail
+mkdir -p ~/nixlab
+tr -d '\r\n' | base64 -d | tar -xf - -C ~/nixlab
+find ~/nixlab/secrets -type d -exec chmod 700 {} +
+find ~/nixlab/secrets -type f -exec chmod 600 {} +
+'@
+    $payload = [Convert]::ToBase64String([IO.File]::ReadAllBytes($archive))
+    $payload | & ssh -F $config -o BatchMode=yes -o ConnectTimeout=10 $alias $remote
+    if ($LASTEXITCODE -ne 0) { throw "Échec du transfert vers '$alias' (code $LASTEXITCODE)." }
+} finally {
+    Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
+}
+
+Write-Host "Repo transféré vers ${alias}:~/nixlab (fichiers suivis + secrets, sans .git)."
