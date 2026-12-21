@@ -5,3 +5,7 @@ secrets/**
 
 # Ignore .dsh folder
 .dsh/
+
+# Clés et configuration SSH locales : jamais dans Git ; seul le gabarit est suivi.
+.ssh/*
+!.ssh/config.example

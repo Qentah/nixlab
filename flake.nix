@@ -19,6 +19,7 @@ in
         ./configuration.nix
         ./addins/tailscale.nix
         ./addins/caddy.nix
+        ./addins/vaultwarden.nix
         hardware
       ];
     };
