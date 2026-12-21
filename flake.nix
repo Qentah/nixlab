@@ -20,6 +20,7 @@ in
         ./addins/tailscale.nix
         ./addins/caddy.nix
         ./addins/vaultwarden.nix
+        ./addins/qemu-guest.nix
         hardware
       ];
     };
