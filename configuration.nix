@@ -35,5 +35,18 @@ in
     extraGroups = [ "wheel" ];
   };
 
+  # Rebuild sans mot de passe : admin est déjà administrateur système.
+  security.sudo.extraRules = [
+    {
+      users = [ "admin" ];
+      commands = [
+        {
+          command = "/run/current-system/sw/bin/nixos-rebuild";
+          options = [ "NOPASSWD" ];
+        }
+      ];
+    }
+  ];
+
   system.stateVersion = "26.11";
 }
