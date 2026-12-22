@@ -14,7 +14,7 @@ let
     kdrive = {
       schedule = "daily";
       description = "Sauvegarder Vaultwarden vers kDrive";
-      pruneOpts = [ "--keep-last 1" ];
+      pruneOpts = [ "--keep-last 5" ];
     };
   };
   backupName = remote: "${appName}-${remote}";
@@ -59,6 +59,20 @@ in
       # Le timer amont réécrirait la copie locale pendant les lectures Restic.
       ${vaultwardenBackupService}.wantedBy = lib.mkForce [ ];
     };
+
+  # Démarrage manuel des sauvegardes sans mot de passe.
+  security.sudo.extraRules = [
+    {
+      users = [ "admin" ];
+      commands = lib.mapAttrsToList (
+        remote: _:
+        {
+          command = "/run/current-system/sw/bin/systemctl start ${orchestratorName remote}.service";
+          options = [ "NOPASSWD" ];
+        }
+      ) targets;
+    }
+  ];
 
   systemd.timers =
     lib.mapAttrs' (
