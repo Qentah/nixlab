@@ -22,6 +22,7 @@
           ./addins/tailscale.nix
           ./addins/caddy.nix
           ./addins/vaultwarden.nix
+          ./addins/restic.nix
           ./addins/qemu-guest.nix
           hardware.outPath
         ];

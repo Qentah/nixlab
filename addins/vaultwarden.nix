@@ -7,6 +7,7 @@ in
   services.vaultwarden = {
     enable = true;
     domain = constants.vaultDomain;
+    backupDir = constants.vaultwardenBackupDir;
     config = {
       ROCKET_ADDRESS = "127.0.0.1";
       ROCKET_PORT = constants.vaultwardenPort;
