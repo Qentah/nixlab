@@ -2,53 +2,76 @@
 
 let
   constants = import ../constants.nix;
-  retention = {
-    lan = [ "--keep-within 7d" ];
-    kdrive = [ "--keep-last 1" ];
+  appName = "vaultwarden";
+  networkTarget = "network-online.target";
+  backupLockFile = "/run/${appName}-backups.lock";
+  targets = {
+    lan = {
+      schedule = "hourly";
+      description = "Sauvegarder Vaultwarden vers le LAN";
+      pruneOpts = [ "--keep-within 7d" ];
+    };
+    kdrive = {
+      schedule = "daily";
+      description = "Sauvegarder Vaultwarden vers kDrive";
+      pruneOpts = [ "--keep-last 1" ];
+    };
   };
-  resticUnits = lib.concatMapStringsSep " " (
-    remote: "restic-backups-vaultwarden-${remote}.service"
-  ) (builtins.attrNames retention);
+  backupName = remote: "${appName}-${remote}";
+  unitName = name: "${name}.service";
+  resticService = remote: unitName "restic-backups-${backupName remote}";
+  orchestratorName = remote: "${appName}-backups-${remote}";
+  vaultwardenBackupService = "backup-${appName}";
 in
 {
   services.restic.backups = lib.mapAttrs' (
-    remote: pruneOpts:
-    let
-      name = "vaultwarden-${remote}";
-    in
-    lib.nameValuePair name {
-      repository = "rclone:${remote}:vaultwarden";
+    remote: target:
+    lib.nameValuePair (backupName remote) {
+      repository = "rclone:${remote}:${appName}";
       rcloneConfigFile = constants.resticRcloneConfigFile;
       passwordFile = constants.resticPasswordFile;
       paths = [ constants.vaultwardenBackupDir ];
       initialize = true;
       timerConfig = null;
-      inherit pruneOpts;
+      inherit (target) pruneOpts;
     }
-  ) retention;
+  ) targets;
 
-  # Une seule copie locale avant les lectures concurrentes des deux dépôts Restic.
-  systemd.services.vaultwarden-backups = {
-    description = "Sauvegarder Vaultwarden vers le LAN et kDrive";
-    wants = [ "network-online.target" ];
-    after = [ "network-online.target" ];
-    serviceConfig.Type = "oneshot";
-    script = ''
-      set -euo pipefail
-      ${pkgs.systemd}/bin/systemctl start backup-vaultwarden.service
-      ${pkgs.systemd}/bin/systemctl start ${resticUnits}
-    '';
-  };
-
-  systemd.timers.vaultwarden-backups = {
-    wantedBy = [ "timers.target" ];
-    timerConfig = {
-      OnCalendar = "daily";
-      Persistent = true;
+  # Une seule copie locale à la fois, avant les lectures des dépôts Restic.
+  systemd.services =
+    lib.mapAttrs' (
+      remote: target:
+      lib.nameValuePair (orchestratorName remote) {
+        inherit (target) description;
+        wants = [ networkTarget ];
+        after = [ networkTarget ];
+        serviceConfig.Type = "oneshot";
+        script = ''
+          set -euo pipefail
+          exec {lockFd}>${backupLockFile}
+          ${pkgs.util-linux}/bin/flock -x "$lockFd"
+          ${pkgs.systemd}/bin/systemctl start ${unitName vaultwardenBackupService}
+          ${pkgs.systemd}/bin/systemctl start ${resticService remote}
+        '';
+      }
+    ) targets
+    // {
+      # Le timer amont réécrirait la copie locale pendant les lectures Restic.
+      ${vaultwardenBackupService}.wantedBy = lib.mkForce [ ];
     };
-  };
 
-  # Le timer amont réécrirait la copie locale pendant les lectures Restic.
-  systemd.services.backup-vaultwarden.wantedBy = lib.mkForce [ ];
-  systemd.timers.backup-vaultwarden.wantedBy = lib.mkForce [ ];
+  systemd.timers =
+    lib.mapAttrs' (
+      remote: target:
+      lib.nameValuePair (orchestratorName remote) {
+        wantedBy = [ "timers.target" ];
+        timerConfig = {
+          OnCalendar = target.schedule;
+          Persistent = true;
+        };
+      }
+    ) targets
+    // {
+      ${vaultwardenBackupService}.wantedBy = lib.mkForce [ ];
+    };
 }
