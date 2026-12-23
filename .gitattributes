@@ -1,0 +1,2 @@
+# Scripts Bash exécutés sous Linux depuis un checkout Windows.
+*.sh text eol=lf
