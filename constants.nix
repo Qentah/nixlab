@@ -12,4 +12,8 @@ rec {
   resticRcloneConfigFile = "${secretsDir}/restic/rclone.conf";
   resticPasswordFile = "${secretsDir}/restic/password";
   tailscaleAuthKeyFile = "${secretsDir}/tailscale/tailscale.authkey";
+
+  # Préfixe numérique de l'URL WebDAV kDrive existante.
+  kdriveDriveId = "2743823";
+  kdriveSyncTokenFile = "${secretsDir}/kdrive-sync/token.json";
 }

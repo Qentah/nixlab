@@ -24,6 +24,7 @@
           ./addins/vaultwarden.nix
           ./addins/restic.nix
           ./addins/qemu-guest.nix
+          ./addins/kdrive-sync.nix
           hardware.outPath
         ];
       };
