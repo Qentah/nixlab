@@ -1,7 +1,7 @@
 rec {
   hostname = "nixlab";
 
-  baseDomain = "lab.qenta.fr";
+  baseDomain = "lab.qenta.fr"; # A modifer selon votre domaine
   vaultDomain = "vault.${baseDomain}";
   vaultwardenPort = 8222;
   vaultwardenBackupDir = "/var/backup/vaultwarden";
@@ -13,7 +13,6 @@ rec {
   resticPasswordFile = "${secretsDir}/restic/password";
   tailscaleAuthKeyFile = "${secretsDir}/tailscale/tailscale.authkey";
 
-  # Préfixe numérique de l'URL WebDAV kDrive existante.
-  kdriveDriveId = "2743823";
+  kdriveDriveId = "2743823"; # A modifer selon votre compte kDrive
   kdriveSyncTokenFile = "${secretsDir}/kdrive-sync/token.json";
 }
