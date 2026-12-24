@@ -64,6 +64,7 @@ in
     extraGroups = [
       "users"
       "systemd-journal"
+      "libvirtd"
     ];
     home = stateDir;
     shell = pkgs.bash;
@@ -98,11 +99,13 @@ in
       gnused
       jq
       less
+      libvirt
       openssh
       procps
       ripgrep
       systemd
       util-linux
+      virt-manager
       which
     ];
 
@@ -113,6 +116,7 @@ in
       SupplementaryGroups = [
         "users"
         "systemd-journal"
+        "libvirtd"
       ];
       StateDirectory = "openclaw";
       StateDirectoryMode = "0700";
