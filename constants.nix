@@ -3,6 +3,7 @@ rec {
 
   baseDomain = "lab.qenta.fr"; # A modifer selon votre domaine
   vaultDomain = "vault.${baseDomain}";
+  cockpitDomain = "cockpit.${baseDomain}";
   vaultwardenPort = 8222;
   vaultwardenBackupDir = "/var/backup/vaultwarden";
 
