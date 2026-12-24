@@ -16,8 +16,10 @@
     plugins = [ pkgs.cockpit-machines ];
   };
 
-  # Fournit virt-install et virt-xml, appelés par le plugin Cockpit.
-  environment.systemPackages = [ pkgs.virt-manager ];
+  # virt-manager fournit virt-install/virt-xml au plugin Cockpit.
+  # libvirt-dbus fournit sa règle Polkit, sinon Cockpit échoue sur
+  # « no polkit agent available » pour org.libvirt.unix.manage.
+  environment.systemPackages = [ pkgs.virt-manager pkgs.libvirt-dbus ];
 
   users.users.admin.extraGroups = [ "libvirtd" ];
 }
