@@ -12,6 +12,7 @@ rec {
   resticRcloneConfigFile = "${secretsDir}/restic/rclone.conf";
   resticPasswordFile = "${secretsDir}/restic/password";
   tailscaleAuthKeyFile = "${secretsDir}/tailscale/tailscale.authkey";
+  telegramEnvFile = "${secretsDir}/telegram/agent.env";
 
   kdriveDriveId = "2743823"; # A modifer selon votre compte kDrive
   kdriveSyncTokenFile = "${secretsDir}/kdrive-sync/token.json";

@@ -18,6 +18,14 @@ in
 
   nix.settings.experimental-features = [ "nix-command" "flakes" ];
 
+  # 8 Gio de swap disque pour absorber les builds Nix lourds (OpenClaw).
+  swapDevices = [
+    {
+      device = "/var/lib/swapfile";
+      size = 8 * 1024;
+    }
+  ];
+
   services.openssh = {
     enable = true;
     openFirewall = true;
@@ -32,6 +40,8 @@ in
 
   users.users.admin = {
     isNormalUser = true;
+    # Groupe users en lecture : openclaw peut lire le code de ~/nixlab (secrets/ reste 700).
+    homeMode = "750";
     extraGroups = [ "wheel" ];
   };
 

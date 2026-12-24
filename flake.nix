@@ -25,6 +25,7 @@
           ./addins/restic.nix
           ./addins/qemu-guest.nix
           ./addins/kdrive-sync.nix
+          ./addins/openclaw.nix
           hardware.outPath
         ];
       };
