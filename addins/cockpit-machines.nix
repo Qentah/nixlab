@@ -1,6 +1,9 @@
 { pkgs, ... }:
 
 {
+  # Charge KVM au démarrage (VT-x doit être exposé par l'hébergeur).
+  boot.kernelModules = [ "kvm-intel" ];
+
   virtualisation.libvirtd = {
     enable = true;
     dbus.enable = true; # requis par cockpit-machines
