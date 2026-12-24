@@ -7,6 +7,9 @@ let
   openclaw = pkgs.openclaw.overrideAttrs (old: {
     env = (old.env or { }) // {
       OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB = "4096";
+      # nixpkgs lance `pnpm ui:build` une 2e fois après `pnpm build` : sans date
+      # figée, la 2e UI prend un autre buildId que dist/build-info.json (503).
+      OPENCLAW_BUILD_TIMESTAMP = "2026-10-05T00:00:00.000Z";
     };
   });
 
