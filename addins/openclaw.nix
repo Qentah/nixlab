@@ -25,8 +25,28 @@ let
       publicOrigin = "https://${constants.clawDomain}";
       trustedProxies = [ "127.0.0.1" ];
       auth = {
-        mode = "token";
-        token = "\${OPENCLAW_GATEWAY_TOKEN}";
+        mode = "trusted-proxy";
+        identityScopes = {
+          tailnet = [ "operator.admin" ];
+        };
+        trustedProxy = {
+          userHeader = "x-forwarded-user";
+          requiredHeaders = [
+            "x-forwarded-proto"
+            "x-forwarded-host"
+          ];
+          allowUsers = [ "tailnet" ];
+          allowLoopback = true;
+          deviceAutoApprove = {
+            enabled = true;
+            scopes = [
+              "operator.read"
+              "operator.write"
+              "operator.approvals"
+              "operator.questions"
+            ];
+          };
+        };
       };
     };
 
@@ -128,6 +148,7 @@ in
       StateDirectoryMode = "0700";
       WorkingDirectory = stateDir;
       EnvironmentFile = constants.telegramEnvFile;
+      UnsetEnvironment = [ "OPENCLAW_GATEWAY_TOKEN" ];
       ExecStartPre = "${pkgs.coreutils}/bin/mkdir -p ${stateDir}/workspace";
       ExecStart = "${openclaw}/bin/openclaw gateway run";
       Restart = "on-failure";
@@ -145,6 +166,8 @@ in
   services.caddy.virtualHosts.${constants.clawDomain}.extraConfig = ''
     @notTailnet not remote_ip 100.64.0.0/10 fd7a:115c:a1e0::/48
     respond @notTailnet 403
-    reverse_proxy 127.0.0.1:${toString constants.openclawPort}
+    reverse_proxy 127.0.0.1:${toString constants.openclawPort} {
+      header_up X-Forwarded-User tailnet
+    }
   '';
 }
