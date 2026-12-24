@@ -2,15 +2,33 @@
 
 let
   constants = import ../constants.nix;
+  version = pkgs.openclaw.version;
 
-  # Heap Node du build limité à 4 Gio (nixpkgs met 8 Gio) pour éviter l'OOM.
+  # OpenClaw est marqué « insecure » : Hydra ne le construit pas, donc aucun
+  # substitut n'existe. On récupère le dist déjà compilé du paquet npm officiel
+  # (même version) et on ne lance plus le build TypeScript local (~5 Go de RAM).
+  # À chaque montée de version, mettre à jour les deux hash.
+  openclawDist = pkgs.fetchurl {
+    url = "https://registry.npmjs.org/openclaw/-/openclaw-${version}.tgz";
+    hash = "sha256-27G9zyNGKS4l9nKCK2qZKMI0kJq+b+4N9fxFVudp1A4=";
+  };
+
+  # Le dist npm importe @openclaw/ai, un workspace du dépôt source : on prend
+  # aussi son dist publié (même version).
+  openclawAi = pkgs.fetchurl {
+    url = "https://registry.npmjs.org/@openclaw/ai/-/ai-${version}.tgz";
+    hash = "sha256-lQG8SRYvqSX2BC48lgz+05TThdXyPMyyA6JVH74pKWo=";
+  };
+
   openclaw = pkgs.openclaw.overrideAttrs (old: {
-    env = (old.env or { }) // {
-      OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB = "4096";
-      # nixpkgs lance `pnpm ui:build` une 2e fois après `pnpm build` : sans date
-      # figée, la 2e UI prend un autre buildId que dist/build-info.json (503).
-      OPENCLAW_BUILD_TIMESTAMP = "2026-10-05T00:00:00.000Z";
-    };
+    # pnpmConfigHook installe déjà les dépendances dans configurePhase ;
+    # seul le build TypeScript est remplacé par le dist précompilé.
+    buildPhase = ''
+      runHook preBuild
+      tar -xzf ${openclawDist} --strip-components=1 -C . package/dist
+      tar -xzf ${openclawAi} --strip-components=1 -C packages/ai package/dist
+      runHook postBuild
+    '';
   });
 
   # L'agent tourne dans son propre espace : ni secrets/, ni sudo.

@@ -17,6 +17,19 @@ in
   i18n.defaultLocale = "fr_FR.UTF-8";
 
   nix.settings.experimental-features = [ "nix-command" "flakes" ];
+  # Un seul build à la fois et au plus 2 cœurs par build : évite les pics de RAM
+  # quand Nix doit réellement compiler (les substituts restent utilisés d'abord).
+  nix.settings.max-jobs = 1;
+  nix.settings.cores = 2;
+
+  # Garde-fou : le daemon (et donc tous les builds) ne peut plus affamer la VM.
+  systemd.services.nix-daemon.serviceConfig = {
+    MemoryAccounting = true;
+    MemoryHigh = "3G";
+    MemoryMax = "4G";
+    MemorySwapMax = "4G";
+    OOMPolicy = "continue";
+  };
 
   # 8 Gio de swap disque pour absorber les builds Nix lourds (OpenClaw).
   swapDevices = [
