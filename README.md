@@ -42,6 +42,7 @@ Chaque brique est un **addin** : un module dédié, que vous pouvez lire, adapte
 | 💾 **Restic** | Des sauvegardes chiffrées et automatiques de votre coffre : toutes les heures vers votre stockage réseau local, chaque jour vers kDrive. Conservation : jusqu’à sept jours en local et les cinq dernières copies sur kDrive. |
 | 🔄 **Miroir kDrive** | Vos fichiers kDrive sont recopiés sur votre stockage SMB local toutes les 15 minutes, avec un garde-fou contre les suppressions massives. |
 | 💻 **Socle NixOS 26.11 + invité QEMU** | Une base déclarative saine et une intégration propre à votre VM. |
+| 🖥️ **Cockpit + machines virtuelles** | Une interface web pour créer et piloter des VM QEMU/KVM (dont Windows 11 avec UEFI et TPM 2.0), accessible par tunnel SSH. |
 
 ## 🚀 Essayer NixLab, concrètement
 
