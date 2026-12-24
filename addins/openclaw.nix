@@ -18,6 +18,9 @@ let
     gateway = {
       mode = "local";
       bind = "loopback";
+      port = constants.openclawPort;
+      publicOrigin = "https://${constants.clawDomain}";
+      trustedProxies = [ "127.0.0.1" ];
       auth = {
         mode = "token";
         token = "\${OPENCLAW_GATEWAY_TOKEN}";
@@ -134,4 +137,11 @@ in
       ProtectHome = "read-only";
     };
   };
+
+  # Control UI accessible depuis le tailnet uniquement ; Caddy fournit le certificat.
+  services.caddy.virtualHosts.${constants.clawDomain}.extraConfig = ''
+    @notTailnet not remote_ip 100.64.0.0/10 fd7a:115c:a1e0::/48
+    respond @notTailnet 403
+    reverse_proxy 127.0.0.1:${toString constants.openclawPort}
+  '';
 }

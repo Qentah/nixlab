@@ -43,6 +43,7 @@ Chaque brique est un **addin** : un module dédié, que vous pouvez lire, adapte
 | 🔄 **Miroir kDrive** | Vos fichiers kDrive sont recopiés sur votre stockage SMB local toutes les 15 minutes, avec un garde-fou contre les suppressions massives. |
 | 💻 **Socle NixOS 26.11 + invité QEMU** | Une base déclarative saine et une intégration propre à votre VM. |
 | 🖥️ **Cockpit + machines virtuelles** | Une interface web pour créer et piloter des VM QEMU/KVM (dont Windows 11 avec UEFI et TPM 2.0), accessible via Tailscale à l’adresse `cockpit.lab.qenta.fr` ou par tunnel SSH. |
+| 🦞 **OpenClaw** | Un assistant IA personnel via Telegram, avec une interface web (Control UI) accessible via Tailscale à l’adresse `claw.lab.qenta.fr`. |
 
 ## 🚀 Essayer NixLab, concrètement
 

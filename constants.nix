@@ -4,7 +4,9 @@ rec {
   baseDomain = "lab.qenta.fr"; # A modifer selon votre domaine
   vaultDomain = "vault.${baseDomain}";
   cockpitDomain = "cockpit.${baseDomain}";
+  clawDomain = "claw.${baseDomain}";
   vaultwardenPort = 8222;
+  openclawPort = 18789;
   vaultwardenBackupDir = "/var/backup/vaultwarden";
 
   repoDir = "/home/admin/nixlab";
