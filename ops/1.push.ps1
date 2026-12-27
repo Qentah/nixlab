@@ -27,7 +27,7 @@ trap 'rm -rf "$tmp" "$backup"' EXIT
 tr -d '\r\n' | base64 -d | tar -xf - -C "$tmp"
 find "$tmp/secrets" -type d -exec chmod 700 {} +
 find "$tmp/secrets" -type f -exec chmod 600 {} +
-chmod 755 "$tmp/scripts/"*.sh "$tmp"
+chmod 755 "$tmp/scripts/"*.sh "$tmp/tests/"*.sh "$tmp"
 if [ -d "$dest/.git" ]; then cp -a "$dest/.git" "$backup/.git"; fi
 rm -rf -- "$dest"
 mv "$tmp" "$dest"
