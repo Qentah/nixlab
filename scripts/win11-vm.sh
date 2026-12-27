@@ -29,7 +29,7 @@ Variables :
   WIN11_USER          Compte Windows local (défaut : qenta)
   WIN11_PASSWORD      Mot de passe (défaut : généré dans <kit>/.winpass)
   WIN11_PRODUCT_KEY   Clé produit (défaut : clé générique IoT LTSC)
-  WIN11_COMPUTER_NAME Nom NetBIOS (défaut : NIXWIN)
+  WIN11_COMPUTER_NAME Nom NetBIOS (défaut : WINIX)
   WIN11_OVMF_DIR      Dossier contenant FV/OVMF_{CODE,VARS}.fd
   WIN11_IMAGES_DIR    Dossier des disques (défaut : /var/lib/libvirt/images)
   WIN11_VIRTIO_URL    URL de téléchargement de virtio-win.iso
@@ -116,7 +116,7 @@ if ! command -v xorriso >/dev/null 2>&1 && ! command -v nix >/dev/null 2>&1; the
 fi
 
 WIN_USER="${WIN11_USER:-qenta}"
-COMPUTER_NAME="${WIN11_COMPUTER_NAME:-NIXWIN}"
+COMPUTER_NAME="${WIN11_COMPUTER_NAME:-WINIX}"
 PRODUCT_KEY="${WIN11_PRODUCT_KEY:-CGK42-GYN6Y-VD22B-BX98W-J8JXD}"
 [[ "$WIN_USER" =~ ^[A-Za-z0-9._-]{1,20}$ ]] || die "WIN11_USER invalide"
 [[ "$COMPUTER_NAME" =~ ^[A-Za-z0-9-]{1,15}$ ]] || die "WIN11_COMPUTER_NAME invalide"
