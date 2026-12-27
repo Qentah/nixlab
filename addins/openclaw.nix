@@ -60,6 +60,14 @@ let
     EOF
   '';
 
+  # Le hook `bootstrap-extra-files` n'accepte que des chemins internes au
+  # workspace : on y recopie le contexte partagé à chaque démarrage.
+  openclawSharedContext = pkgs.writeShellScript "openclaw-shared-context" ''
+    install -d -m 700 -o openclaw -g openclaw "${stateDir}/workspace/shared"
+    install -m 600 -o openclaw -g openclaw \
+      "${openclawAgentContext}/AGENTS.md" "${stateDir}/workspace/shared/AGENTS.md"
+  '';
+
   openclawRepoAcl = pkgs.writeShellScript "openclaw-repo-acl" ''
     ${pkgs.findutils}/bin/find "${constants.repoDir}" \
       -path "${constants.secretsDir}" -prune -o \
@@ -124,7 +132,14 @@ let
       theme = "assistante technique";
       emoji = "🦊";
     };
-    agents.entries.main.sharedAgentsDir = "${openclawAgentContext}";
+
+    # Pas de champ `sharedAgentsDir` dans le schéma : le contexte partagé est
+    # injecté via le hook bundled `bootstrap-extra-files`, qui lit un fichier
+    # AGENTS.md supplémentaire à l'intérieur du workspace (copié au démarrage).
+    hooks.internal.entries."bootstrap-extra-files" = {
+      enabled = true;
+      paths = [ "shared/AGENTS.md" ];
+    };
 
     # "full" : aucune approbation demandée ; les commandes tournent sous openclaw.
     tools = {
@@ -156,7 +171,9 @@ let
       provider = "microsoft";
       providers.microsoft = {
         enabled = true;
-        voice = "fr-FR-DeniseNeural";
+        # `voice` est legacy (avertissement de schéma) : la clé canonique est
+        # `speakerVoice`.
+        speakerVoice = "fr-FR-DeniseNeural";
         lang = "fr-FR";
         outputFormat = "audio-24khz-48kbitrate-mono-mp3";
       };
@@ -254,6 +271,7 @@ in
         "${pkgs.coreutils}/bin/mkdir -p ${stateDir}/workspace"
         "+${openclawRepoAcl}"
         "+${openclawZohoSecret}"
+        "+${openclawSharedContext}"
       ];
       ExecStart = "${openclaw}/bin/openclaw gateway run";
       Restart = "on-failure";
