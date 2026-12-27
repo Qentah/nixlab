@@ -18,7 +18,12 @@ in
       User = "admin";
       Group = "users";
       WorkingDirectory = "/home/admin";
-      Environment = [ "HOME=/home/admin" ];
+      # Le serveur VS Code hérite du PATH : sans le profil système, ses extensions
+      # (Git, Nix…) et terminaux ne trouvent pas git, nix, etc.
+      Environment = [
+        "HOME=/home/admin"
+        "PATH=/run/current-system/sw/bin:/run/wrappers/bin:/home/admin/.nix-profile/bin:/home/admin/.local/state/nix/profile/bin:/etc/profiles/per-user/admin/bin:/nix/var/nix/profiles/default/bin"
+      ];
       ExecStart = "${pkgs.vscode-fhs}/bin/code tunnel --accept-server-license-terms --name ${constants.hostname} --no-sleep";
       Restart = "always";
       RestartSec = 5;
