@@ -41,12 +41,38 @@ let
     hash = "sha256-bX4TGtUDy9k5ZY0HOJK/nnJqXqA4S/yqZiAkzlgFyDI=";
   };
 
-  # L'agent tourne dans son propre espace : ni secrets/, ni sudo.
   stateDir = "/var/lib/openclaw";
+
+  openclawAgentContext = pkgs.runCommand "openclaw-agent-context" { } ''
+    mkdir -p "$out"
+    cat > "$out/AGENTS.md" <<'EOF'
+    # Contexte OpenClaw
+
+    Tu es Nixy, l'assistante qui s'exécute sur la VM NixOS 26.11 (`nixlab`).
+    Ton workspace personnel est `${stateDir}/workspace` : utilise-le pour tes
+    fichiers personnels, ta mémoire et ton `SOUL.md`.
+    Le dépôt de travail est `${constants.repoDir}`, distinct de ce workspace et
+    accessible en lecture et écriture. Quand tu travailles sur ce dépôt ou as
+    besoin de ses consignes d'administration, consulte
+    `${constants.repoDir}/AGENTS.md` au besoin.
+    N'accède jamais à `${constants.secretsDir}` : ce répertoire contient des
+    secrets et est masqué au service.
+    EOF
+  '';
+
+  openclawRepoAcl = pkgs.writeShellScript "openclaw-repo-acl" ''
+    ${pkgs.findutils}/bin/find "${constants.repoDir}" \
+      -path "${constants.secretsDir}" -prune -o \
+      -type d -exec ${pkgs.acl}/bin/setfacl -m \
+      u:openclaw:rwx,d:u:openclaw:rwx,d:u:admin:rwx -- {} +
+    ${pkgs.findutils}/bin/find "${constants.repoDir}" \
+      -path "${constants.secretsDir}" -prune -o \
+      -type f -exec ${pkgs.acl}/bin/setfacl -m u:openclaw:rwX -- {} +
+  '';
 
   # Le serveur MCP Zoho lit sa config dans l'état du service (défaut du plugin,
   # /var/lib/openclaw/secrets/zoho.env) : on y copie le secret canonique à
-  # chaque démarrage, car le service n'a pas accès à secrets/.
+  # chaque démarrage, car secrets/ est masqué au service (InaccessiblePaths).
   openclawZohoSecret = pkgs.writeShellScript "openclaw-zoho-secret" ''
     install -d -m 700 -o openclaw -g openclaw "${stateDir}/secrets"
     install -m 600 -o openclaw -g openclaw \
@@ -89,8 +115,16 @@ let
 
     agents.defaults = {
       workspace = "${stateDir}/workspace";
+      repoRoot = constants.repoDir;
+      contextInjection = "always";
       model.primary = "opencode-go/deepseek-v4.1-flash";
     };
+    agents.entries.main.identity = {
+      name = "Nixy";
+      theme = "assistante technique";
+      emoji = "🦊";
+    };
+    agents.entries.main.sharedAgentsDir = "${openclawAgentContext}";
 
     # "full" : aucune approbation demandée ; les commandes tournent sous openclaw.
     tools = {
@@ -114,6 +148,17 @@ let
       # autorisé ici ; sans cela sa commande n'atteint pas le gateway.
       entries."zoho-command" = {
         enabled = true;
+      };
+    };
+
+    tts = {
+      auto = "always";
+      provider = "microsoft";
+      providers.microsoft = {
+        enabled = true;
+        voice = "fr-FR-DeniseNeural";
+        lang = "fr-FR";
+        outputFormat = "audio-24khz-48kbitrate-mono-mp3";
       };
     };
 
@@ -148,11 +193,11 @@ in
     ];
     home = stateDir;
     shell = pkgs.bash;
-    description = "Assistant IA Telegram OpenClaw";
+    description = "Nixy, assistant IA Telegram";
   };
 
   systemd.services.openclaw = {
-    description = "OpenClaw — assistant IA personnel via Telegram";
+    description = "Nixy (OpenClaw) — assistant IA personnel via Telegram";
     wantedBy = [ "multi-user.target" ];
     wants = [ "network-online.target" ];
     after = [ "network-online.target" ];
@@ -179,6 +224,7 @@ in
       gnused
       jq
       less
+      ffmpeg
       libvirt
       nodejs-slim_24
       openssh
@@ -206,6 +252,7 @@ in
       UnsetEnvironment = [ "OPENCLAW_GATEWAY_TOKEN" ];
       ExecStartPre = [
         "${pkgs.coreutils}/bin/mkdir -p ${stateDir}/workspace"
+        "+${openclawRepoAcl}"
         "+${openclawZohoSecret}"
       ];
       ExecStart = "${openclaw}/bin/openclaw gateway run";
@@ -217,6 +264,8 @@ in
       PrivateTmp = true;
       ProtectSystem = "strict";
       ProtectHome = "read-only";
+      ReadWritePaths = [ constants.repoDir ];
+      InaccessiblePaths = [ constants.secretsDir ];
     };
   };
 
