@@ -27,6 +27,7 @@
           ./addins/cockpit-machines.nix
           ./addins/kdrive-sync.nix
           ./addins/openclaw.nix
+          ./addins/vscode-tunnel.nix
           hardware.outPath
         ];
       };
