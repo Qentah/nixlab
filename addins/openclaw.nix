@@ -101,6 +101,11 @@ in
   # Autorisation explicite pour cette version seulement ; le service tourne sans sudo.
   nixpkgs.config.permittedInsecurePackages = [ "openclaw-2026.10.5" ];
 
+  # OpenClaw (et ses dépendances Node) produit énormément de fichiers : l'optimisation
+  # du store par hardlinks coûte cher en RAM au nix-daemon (bridé à 4 Gio) et fragilise
+  # les liens durs de node_modules. On la désactive. Réglage global, porté par l'addin.
+  nix.settings.auto-optimise-store = false;
+
   users.groups.openclaw = { };
   users.users.openclaw = {
     isSystemUser = true;
