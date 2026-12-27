@@ -31,8 +31,27 @@ let
     '';
   });
 
+  # Plugin Zoho Mail (dépôt séparé Qentah/oc_zoho_mail) : bundle Agent Plugins
+  # (skill zoho-mail + serveur MCP `zoho`) et plugin natif `/zoho_mail`.
+  # Épinglé par révision et hash, comme les dists npm d'OpenClaw.
+  zohoPlugin = pkgs.fetchFromGitHub {
+    owner = "Qentah";
+    repo = "oc_zoho_mail";
+    rev = "dc38b2869cc96deb147a6c5f6b8363c75d7dc168";
+    hash = "sha256-bX4TGtUDy9k5ZY0HOJK/nnJqXqA4S/yqZiAkzlgFyDI=";
+  };
+
   # L'agent tourne dans son propre espace : ni secrets/, ni sudo.
   stateDir = "/var/lib/openclaw";
+
+  # Le serveur MCP Zoho lit sa config dans l'état du service (défaut du plugin,
+  # /var/lib/openclaw/secrets/zoho.env) : on y copie le secret canonique à
+  # chaque démarrage, car le service n'a pas accès à secrets/.
+  openclawZohoSecret = pkgs.writeShellScript "openclaw-zoho-secret" ''
+    install -d -m 700 -o openclaw -g openclaw "${stateDir}/secrets"
+    install -m 600 -o openclaw -g openclaw \
+      "${constants.zohoEnvFile}" "${stateDir}/secrets/zoho.env"
+  '';
 
   # Config non secrète dans le store ; jetons et ID autorisé viennent de l'EnvironmentFile.
   configFile = pkgs.writeText "openclaw.json" (builtins.toJSON {
@@ -84,6 +103,18 @@ let
       enabled = true;
       headless = true;
       executablePath = "${pkgs.chromium}/bin/chromium";
+    };
+
+    # Plugin Zoho (dépôt Qentah/oc_zoho_mail, épinglé plus haut) : bundle
+    # Agent Plugins (skill zoho-mail + serveur MCP `zoho` déclaré dans son
+    # mcp.json) et plugin natif qui enregistre la commande `/zoho_mail`.
+    plugins = {
+      load.paths = [ "${zohoPlugin}/zoho" "${zohoPlugin}/zoho-command" ];
+      # Un plugin chargé depuis load.paths n'est actif au runtime qu'une fois
+      # autorisé ici ; sans cela sa commande n'atteint pas le gateway.
+      entries."zoho-command" = {
+        enabled = true;
+      };
     };
 
     commands.ownerAllowFrom = [ "telegram:\${TELEGRAM_ALLOWED_USER_ID}" ];
@@ -149,6 +180,7 @@ in
       jq
       less
       libvirt
+      nodejs-slim_24
       openssh
       procps
       ripgrep
@@ -172,7 +204,10 @@ in
       WorkingDirectory = stateDir;
       EnvironmentFile = constants.telegramEnvFile;
       UnsetEnvironment = [ "OPENCLAW_GATEWAY_TOKEN" ];
-      ExecStartPre = "${pkgs.coreutils}/bin/mkdir -p ${stateDir}/workspace";
+      ExecStartPre = [
+        "${pkgs.coreutils}/bin/mkdir -p ${stateDir}/workspace"
+        "+${openclawZohoSecret}"
+      ];
       ExecStart = "${openclaw}/bin/openclaw gateway run";
       Restart = "on-failure";
       RestartSec = 10;
