@@ -68,6 +68,8 @@ in
     };
   };
 
+  programs.git.enable = true;
+
   users.users.admin = {
     isNormalUser = true;
     # Groupe users en lecture : openclaw peut lire le code de ~/nixlab (secrets/ reste 700).
