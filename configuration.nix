@@ -1,4 +1,4 @@
-{ ... }:
+{ config, ... }:
 
 let
   constants = import ./constants.nix;
@@ -6,6 +6,7 @@ in
 {
   boot.loader.systemd-boot.enable = true;
   boot.loader.efi.canTouchEfiVariables = true;
+  boot.loader.systemd-boot.configurationLimit = 5;
 
   networking = {
     hostName = constants.hostname;
@@ -29,6 +30,22 @@ in
     MemoryMax = "4G";
     MemorySwapMax = "4G";
     OOMPolicy = "continue";
+  };
+
+  # Après chaque bascule, ne garder que les 5 dernières générations et purger le store.
+  systemd.services.nixlab-prune-generations = {
+    description = "Purge des générations NixOS au-delà des cinq dernières";
+    wantedBy = [ "multi-user.target" ];
+    serviceConfig.Type = "oneshot";
+    script = ''
+      ${config.nix.package}/bin/nix-env --profile /nix/var/nix/profiles/system --delete-generations +5
+      ${config.nix.package}/bin/nix-collect-garbage
+    '';
+  };
+
+  systemd.paths.nixlab-prune-generations = {
+    wantedBy = [ "multi-user.target" ];
+    pathConfig.PathChanged = "/run/current-system";
   };
 
   # 8 Gio de swap disque pour absorber les builds Nix lourds (OpenClaw).
