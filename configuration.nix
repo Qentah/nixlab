@@ -1,7 +1,25 @@
-{ config, ... }:
+{ config, pkgs, ... }:
 
 let
   constants = import ./constants.nix;
+
+  # SSH sur le LAN : le sous-réseau est celui attribué par DHCP sur
+  # l'interface de la route par défaut (aucun CIDR codé en dur). Le script
+  # insère une règle idempotente en tête de la chaîne nixos-fw.
+  sshLanFirewallRule = pkgs.writeShellScript "ssh-lan-firewall-rule" ''
+    set -euo pipefail
+    ip=${pkgs.iproute2}/bin/ip
+    awk=${pkgs.gawk}/bin/awk
+    iptables=${pkgs.iptables}/bin/iptables
+    iface="$("$ip" -4 route show default proto dhcp | "$awk" '{for (i = 1; i <= NF; i++) if ($i == "dev") { print $(i + 1); exit }}')"
+    [ -n "$iface" ] || exit 0
+    cidr="$("$ip" -4 route show dev "$iface" proto dhcp scope link | "$awk" 'NR == 1 { print $1 }')"
+    case "$cidr" in */*) ;; *) exit 0 ;; esac
+    while "$iptables" -w 5 -C nixos-fw -p tcp --dport 22 -s "$cidr" -j nixos-fw-accept 2>/dev/null; do
+      "$iptables" -w 5 -D nixos-fw -p tcp --dport 22 -s "$cidr" -j nixos-fw-accept
+    done
+    "$iptables" -w 5 -I nixos-fw 1 -p tcp --dport 22 -s "$cidr" -j nixos-fw-accept
+  '';
 in
 {
   boot.loader.systemd-boot.enable = true;
@@ -60,13 +78,32 @@ in
 
   services.openssh = {
     enable = true;
-    openFirewall = true;
+    # Le port 22 n'est plus ouvert à tous : voir les règles firewall ci-dessous.
+    openFirewall = false;
     settings = {
       PasswordAuthentication = false;
       KbdInteractiveAuthentication = false;
       PermitRootLogin = "no";
       PermitEmptyPasswords = false;
       AllowUsers = [ "admin" ];
+    };
+  };
+
+  # SSH limité à l'interface Tailscale et au LAN. Le sous-réseau LAN étant
+  # attribué par DHCP, il est calculé dynamiquement (script ci-dessus) :
+  # - au chargement du firewall (extraCommands, utile aussi au reload) ;
+  # - au démarrage une fois le bail DHCP obtenu (service ci-dessous).
+  networking.firewall.interfaces.tailscale0.allowedTCPPorts = [ 22 ];
+  networking.firewall.extraCommands = "${sshLanFirewallRule}";
+  systemd.services.ssh-lan-firewall = {
+    description = "Restreindre SSH au sous-réseau LAN attribué par DHCP";
+    wantedBy = [ "multi-user.target" ];
+    wants = [ "network-online.target" ];
+    after = [ "network-online.target" "firewall.service" ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = "${sshLanFirewallRule}";
     };
   };
 
