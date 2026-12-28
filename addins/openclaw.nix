@@ -221,8 +221,10 @@ let
     # le plugin bundled `tts-local-cli` avec l'endpoint public Google Translate
     # TTS (sans clé), découpé en morceaux par le script ci-dessus. Le provider
     # `tts-local-cli` convertit ensuite en Opus pour les notes vocales Telegram.
+    # `auto = "tagged"` : aucun vocal automatique, la synthèse n'est déclenchée
+    # que sur demande explicite (directive `[[tts:...]]`).
     tts = {
-      auto = "always";
+      auto = "tagged";
       provider = "tts-local-cli";
       providers."tts-local-cli" = {
         command = "${pkgs.nodejs-slim_24}/bin/node ${openclawTtsGoogle}";
