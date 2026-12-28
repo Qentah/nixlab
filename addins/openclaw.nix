@@ -187,7 +187,7 @@ let
     agents.entries.main.identity = {
       name = "Nixy";
       theme = "assistante technique";
-      emoji = "🦊";
+      emoji = "❄️";
     };
 
     # Pas de champ `sharedAgentsDir` dans le schéma : le contexte partagé est
