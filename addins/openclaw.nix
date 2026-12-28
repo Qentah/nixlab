@@ -93,10 +93,10 @@ let
       fs.writeFileSync(raw, Buffer.concat(bufs));
       require("node:child_process").execFileSync("${pkgs.ffmpeg}/bin/ffmpeg", [
         "-y", "-loglevel", "error", "-i", raw,
-        "-filter:a", "atempo=1.08", "-c:a", "libmp3lame", "-b:a", "64k", out
+        "-filter:a", "atempo=1.15", "-c:a", "libmp3lame", "-b:a", "64k", out
       ]);
       fs.unlinkSync(raw);
-      console.error("TTS: " + parts.length + " chunk(s), " + text.length + " chars, atempo=1.08");
+      console.error("TTS: " + parts.length + " chunk(s), " + text.length + " chars, atempo=1.15");
     })().catch((e) => { console.error("TTS error: " + e.message); process.exit(1); });
   '';
 
