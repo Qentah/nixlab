@@ -293,6 +293,8 @@ in
       OPENCLAW_NIX_MODE = "1";
     };
 
+    unitConfig.OnFailure = [ "telegram-failure@openclaw.service" ];
+
     # Outils visibles par l'agent via l'outil exec.
     path = with pkgs; [
       bash
@@ -343,7 +345,6 @@ in
       ExecStart = "${openclaw}/bin/openclaw gateway run";
       Restart = "on-failure";
       RestartSec = 10;
-      OnFailure = [ "telegram-failure@openclaw.service" ];
 
       # L'agent exécute déjà des commandes : on limite les dégâts.
       NoNewPrivileges = true;

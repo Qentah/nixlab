@@ -45,9 +45,9 @@ in
         inherit (target) description;
         wants = [ networkTarget ];
         after = [ networkTarget ];
+        unitConfig.OnFailure = [ "telegram-failure@${orchestratorName remote}.service" ];
         serviceConfig = {
           Type = "oneshot";
-          OnFailure = [ "telegram-failure@${orchestratorName remote}.service" ];
         };
         script = ''
           set -euo pipefail
