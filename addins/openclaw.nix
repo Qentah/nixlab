@@ -43,6 +43,57 @@ let
 
   stateDir = "/var/lib/openclaw";
 
+  # TTS : l'endpoint Edge du provider `microsoft` répond 403 depuis la VM
+  # (WebSocket refusé). Repli sur l'endpoint public Google Translate TTS
+  # (sans clé) via le plugin bundled `tts-local-cli` : ce script découpe le
+  # texte en morceaux de 180 caractères max (limite de l'API) puis concatène
+  # les MP3. Le texte arrive sur stdin, le chemin de sortie en argument.
+  openclawTtsGoogle = pkgs.writeText "openclaw-tts-google.cjs" ''
+    "use strict";
+    const fs = require("node:fs");
+    const out = process.argv[2];
+    let text = fs.readFileSync(0, "utf8").replace(/\s+/g, " ").trim();
+    if (!text) { console.error("TTS: no text"); process.exit(1); }
+    const MAX = 180;
+    const parts = [];
+    let buf = "";
+    for (const s of text.split(/(?<=[.!?;:])\s+/)) {
+      if ((buf + " " + s).trim().length <= MAX) { buf = (buf + " " + s).trim(); continue; }
+      if (buf) { parts.push(buf); buf = ""; }
+      let cur = s;
+      while (cur.length > MAX) {
+        let cut = cur.lastIndexOf(" ", MAX);
+        if (cut < 60) cut = MAX;
+        parts.push(cur.slice(0, cut).trim());
+        cur = cur.slice(cut).trim();
+      }
+      if (cur) buf = cur;
+    }
+    if (buf) parts.push(buf);
+    (async () => {
+      const bufs = [];
+      for (const part of parts) {
+        let ok = false;
+        for (let attempt = 1; attempt <= 3 && !ok; attempt++) {
+          try {
+            const url = "https://translate.google.com/translate_tts?" + new URLSearchParams({ ie: "UTF-8", q: part, tl: "fr", client: "tw-ob" });
+            const r = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0", "Accept": "audio/mpeg" } });
+            if (!r.ok) throw new Error("HTTP " + r.status);
+            const ab = await r.arrayBuffer();
+            if (ab.byteLength < 1000) throw new Error("short audio " + ab.byteLength);
+            bufs.push(Buffer.from(ab));
+            ok = true;
+          } catch (e) {
+            if (attempt === 3) throw e;
+            await new Promise((r) => setTimeout(r, 500 * attempt));
+          }
+        }
+      }
+      fs.writeFileSync(out, Buffer.concat(bufs));
+      console.error("TTS: " + parts.length + " chunk(s), " + text.length + " chars");
+    })().catch((e) => { console.error("TTS error: " + e.message); process.exit(1); });
+  '';
+
   openclawAgentContext = pkgs.runCommand "openclaw-agent-context" { } ''
     mkdir -p "$out"
     cat > "$out/AGENTS.md" <<'EOF'
@@ -166,16 +217,18 @@ let
       };
     };
 
+    # TTS : l'endpoint Edge (`microsoft`) renvoie 403 depuis la VM ; on utilise
+    # le plugin bundled `tts-local-cli` avec l'endpoint public Google Translate
+    # TTS (sans clé), découpé en morceaux par le script ci-dessus. Le provider
+    # `tts-local-cli` convertit ensuite en Opus pour les notes vocales Telegram.
     tts = {
       auto = "always";
-      provider = "microsoft";
-      providers.microsoft = {
-        enabled = true;
-        # `voice` est legacy (avertissement de schéma) : la clé canonique est
-        # `speakerVoice`.
-        speakerVoice = "fr-FR-DeniseNeural";
-        lang = "fr-FR";
-        outputFormat = "audio-24khz-48kbitrate-mono-mp3";
+      provider = "tts-local-cli";
+      providers."tts-local-cli" = {
+        command = "${pkgs.nodejs-slim_24}/bin/node ${openclawTtsGoogle}";
+        args = [ "{{OutputPath}}" ];
+        outputFormat = "mp3";
+        timeoutMs = 120000;
       };
     };
 
