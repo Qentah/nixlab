@@ -31,4 +31,21 @@ in
       ExecStart = "${telegramSend} \"⚠️ ${constants.hostname} : l'unité %i est en échec. Vérifie : journalctl -u %i -n 40\"";
     };
   };
+
+  # Rappel mensuel : mettre à jour le flake puis rebuild.
+  systemd.services.nixlab-update-reminder = {
+    description = "Rappel mensuel de mise à jour de nixlab";
+    serviceConfig = {
+      Type = "oneshot";
+      EnvironmentFile = constants.telegramEnvFile;
+      ExecStart = "${telegramSend} \"🔔 ${constants.hostname} : rappel mensuel — mettre à jour le flake (cd /home/admin/nixlab && nix flake update) puis bash scripts/rebuild.sh\"";
+    };
+  };
+  systemd.timers.nixlab-update-reminder = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "monthly";
+      Persistent = true;
+    };
+  };
 }

@@ -23,6 +23,14 @@ in
   nix.settings.max-jobs = 1;
   nix.settings.cores = 2;
 
+  # Ramasse-miettes hebdomadaire : en complément de nixlab-prune-generations
+  # (au démarrage), purge les anciens chemins du store.
+  nix.gc = {
+    automatic = true;
+    dates = "weekly";
+    options = "--delete-older-than 14d";
+  };
+
   # Garde-fou : le daemon (et donc tous les builds) ne peut plus affamer la VM.
   systemd.services.nix-daemon.serviceConfig = {
     MemoryAccounting = true;
