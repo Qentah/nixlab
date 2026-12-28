@@ -216,10 +216,15 @@ let
     # Agent Plugins (skill zoho-mail + serveur MCP `zoho` déclaré dans son
     # mcp.json) et plugin natif qui enregistre la commande `/zoho_mail`.
     plugins = {
-      load.paths = [ "${zohoPlugin}/zoho" "${zohoPlugin}/zoho-command" ];
+      load.paths = [ "${zohoPlugin}/zoho" "${zohoPlugin}/zoho-command" "${../plugins/workshop-notice-mute}" ];
       # Un plugin chargé depuis load.paths n'est actif au runtime qu'une fois
       # autorisé ici ; sans cela sa commande n'atteint pas le gateway.
       entries."zoho-command" = {
+        enabled = true;
+      };
+      # Masque les notifications « 💾 Learned: … » sur le canal sans
+      # désactiver l'apprentissage autonome (hook message_sending).
+      entries."workshop-notice-mute" = {
         enabled = true;
       };
     };
