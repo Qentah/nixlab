@@ -48,11 +48,13 @@ in
     pathConfig.PathChanged = "/run/current-system";
   };
 
-  # 8 Gio de swap disque pour absorber les builds Nix lourds (OpenClaw).
+  # 4 Gio de swap disque pour absorber les builds Nix lourds (OpenClaw).
+  # Le service mkswap compare cette taille au fichier existant à chaque boot :
+  # elle doit correspondre à /var/lib/swapfile (4096 Mio).
   swapDevices = [
     {
       device = "/var/lib/swapfile";
-      size = 8 * 1024;
+      size = 4 * 1024;
     }
   ];
 
