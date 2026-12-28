@@ -60,7 +60,8 @@ in
 
   services.openssh = {
     enable = true;
-    openFirewall = true;
+    # Le port 22 n'est plus ouvert à tous : voir les règles firewall ci-dessous.
+    openFirewall = false;
     settings = {
       PasswordAuthentication = false;
       KbdInteractiveAuthentication = false;
@@ -69,6 +70,13 @@ in
       AllowUsers = [ "admin" ];
     };
   };
+
+  # SSH limité au LAN (sous-réseau de ens18) et à l'interface Tailscale ;
+  # l'accès public direct reste fermé.
+  networking.firewall.interfaces.tailscale0.allowedTCPPorts = [ 22 ];
+  networking.firewall.extraCommands = ''
+    iptables -A nixos-fw -p tcp --dport 22 -s ${constants.lanCidr} -j nixos-fw-accept
+  '';
 
   programs.git.enable = true;
 

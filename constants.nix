@@ -1,5 +1,6 @@
 rec {
   hostname = "nixlab";
+  lanCidr = "10.64.0.0/16"; # sous-réseau de ens18 (SSH limité au LAN)
 
   baseDomain = "lab.qenta.fr"; # A modifer selon votre domaine
   vaultDomain = "vault.${baseDomain}";
