@@ -23,6 +23,7 @@
           ./addins/caddy.nix
           ./addins/vaultwarden.nix
           ./addins/restic.nix
+          ./addins/notify.nix
           ./addins/qemu-guest.nix
           ./addins/cockpit-machines.nix
           ./addins/kdrive-sync.nix

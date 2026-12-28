@@ -45,7 +45,10 @@ in
         inherit (target) description;
         wants = [ networkTarget ];
         after = [ networkTarget ];
-        serviceConfig.Type = "oneshot";
+        serviceConfig = {
+          Type = "oneshot";
+          OnFailure = [ "telegram-failure@${orchestratorName remote}.service" ];
+        };
         script = ''
           set -euo pipefail
           exec {lockFd}>${backupLockFile}

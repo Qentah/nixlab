@@ -40,6 +40,7 @@ in
       Type = "oneshot";
       StateDirectory = "kdrive-sync";
       StateDirectoryMode = "0700";
+      OnFailure = [ "telegram-failure@kdrive-sync.service" ];
     };
 
     script = ''

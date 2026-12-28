@@ -332,6 +332,7 @@ in
       ExecStart = "${openclaw}/bin/openclaw gateway run";
       Restart = "on-failure";
       RestartSec = 10;
+      OnFailure = [ "telegram-failure@openclaw.service" ];
 
       # L'agent exécute déjà des commandes : on limite les dégâts.
       NoNewPrivileges = true;
