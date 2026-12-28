@@ -193,9 +193,10 @@ let
     };
 
     # "full" : aucune approbation demandée ; les commandes tournent sous openclaw.
+    # `message` : envoi de messages avec boutons inline (quick actions Telegram).
     tools = {
       profile = "coding";
-      alsoAllow = [ "browser" ];
+      alsoAllow = [ "browser" "message" ];
       exec.mode = "full";
     };
 
