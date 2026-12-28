@@ -60,7 +60,8 @@ in
 
   services.openssh = {
     enable = true;
-    openFirewall = true;
+    # Le port 22 n'est plus ouvert à tous : voir les règles firewall ci-dessous.
+    openFirewall = false;
     settings = {
       PasswordAuthentication = false;
       KbdInteractiveAuthentication = false;
@@ -69,6 +70,11 @@ in
       AllowUsers = [ "admin" ];
     };
   };
+
+  # SSH limité à l'interface Tailscale et à l'interface LAN (ens18, qui prend
+  # son adresse par DHCP : le sous-réseau attribué n'a pas d'importance).
+  networking.firewall.interfaces.tailscale0.allowedTCPPorts = [ 22 ];
+  networking.firewall.interfaces.ens18.allowedTCPPorts = [ 22 ];
 
   programs.git.enable = true;
 
