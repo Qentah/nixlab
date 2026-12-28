@@ -190,6 +190,11 @@ let
       emoji = "❄️";
     };
 
+    # Revue de compétences en arrière-plan désactivée : plus de messages
+    # « 💾 Learned: … » dans la conversation. La création/mise à jour manuelle
+    # via /learn ou skill_workshop reste disponible.
+    skills.workshop.autonomous.mode = "off";
+
     # Pas de champ `sharedAgentsDir` dans le schéma : le contexte partagé est
     # injecté via le hook bundled `bootstrap-extra-files`, qui lit un fichier
     # AGENTS.md supplémentaire à l'intérieur du workspace (copié au démarrage).
