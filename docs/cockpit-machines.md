@@ -59,3 +59,10 @@ Script : `scripts/win11-vm.sh` (affiche l'aide avec `--help`).
 - Gabarit de réponse : `scripts/win11-autounattend.xml`.
 
 Après création, le script affiche les commandes utiles (`virsh ... send-key`, capture d'écran via `virsh ... screenshot`).
+
+### Accès RDP via Tailscale (`addins/win11-rdp.nix`)
+
+- Le forward TCP au niveau du nœud `tcp://<hostname>:3389` → `tcp://192.168.122.57:3389` est déclaré dans Nix par l'unité `win11-rdp-serve` (oneshot, `tailscale serve --yes --bg --tcp 3389 tcp://<win11RdpHost>:3389`).
+- Le module nixpkgs `services.tailscale.serve` ne couvre que les Tailscale Services (`svc:`), pas ce forward TCP du nœud : c'est pourquoi un service systemd dédié est utilisé.
+- Vérification : `tailscale serve status` (ou `tailscale serve status --json`), côté client RDP : `nixlab-lite:3389`.
+- L'IP `win11RdpHost` (`constants.nix`) est celle attribuée par le DHCP du réseau libvirt `default` (`192.168.122.0/24`), non réservée : si elle change, mettre à jour `win11RdpHost` dans `constants.nix` puis rebuild, ou réserver l'IP côté libvirt (`virsh net-update default` / bail DHCP statique).

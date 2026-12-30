@@ -20,6 +20,7 @@
         modules = [
           ./configuration.nix
           ./addins/tailscale.nix
+          ./addins/win11-rdp.nix
           ./addins/caddy.nix
           ./addins/vaultwarden.nix
           ./addins/restic.nix

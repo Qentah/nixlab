@@ -20,4 +20,9 @@ rec {
 
   kdriveDriveId = "2743823"; # A modifer selon votre compte kDrive
   kdriveSyncTokenFile = "${secretsDir}/kdrive-sync/token.json";
+
+  # VM Windows 11 (libvirt) et IP que lui attribue le DHCP du réseau « default ».
+  # Non réservée : si elle change, mettre à jour win11RdpHost (ou réserver l'IP).
+  win11VmName = "win11-iot";
+  win11RdpHost = "192.168.122.57";
 }

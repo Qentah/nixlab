@@ -44,6 +44,7 @@ journalctl -u openclaw | grep -i invalid
 | `kdrive-sync.nix` | Miroir kDrive → SMB LAN | `restic` | [backups.md](docs/backups.md#addinskdrive-syncnix) |
 | `notify.nix` | Alertes Telegram (repli mail Zoho), rappel mensuel | | [backups.md](docs/backups.md#addinsnotifynix) |
 | `cockpit-machines.nix` | KVM/libvirt, TPM, Cockpit + VM Win11 | | [cockpit-machines.md](docs/cockpit-machines.md) |
+| `win11-rdp.nix` | Forward RDP Tailscale → VM Win11 | `tailscale`, `cockpit-machines` | [cockpit-machines.md](docs/cockpit-machines.md#windows-11) |
 | `qemu-guest.nix` | Agence invité QEMU | | [services.md](docs/services.md#addinsqemu-guestnix) |
 | `openclaw.nix` | Agent Telegram Nixy | `cockpit-machines` (VM) | [openclaw.md](docs/openclaw.md) |
 | `vscode-tunnel.nix` | Tunnel VS Code + accès GitHub VM | | [vscode-tunnel.md](docs/vscode-tunnel.md) |

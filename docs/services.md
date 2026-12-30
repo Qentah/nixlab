@@ -48,6 +48,11 @@ Les vhosts Caddy sont ajoutés par les addins consommateurs (`vaultwarden.nix`, 
 - Ajoute le vhost Caddy `constants.vaultDomain` en reverse proxy vers `127.0.0.1:<vaultwardenPort>`.
 - Dépend de l'addin `caddy`.
 
+## `addins/win11-rdp.nix`
+
+- Unité `win11-rdp-serve` (oneshot) : `tailscale serve --yes --bg --tcp 3389 tcp://<win11RdpHost>:3389`, forward TCP du nœud vers la VM Windows 11.
+- Vérification : `tailscale serve status`. Détails : [cockpit-machines.md](cockpit-machines.md#windows-11).
+
 ## `addins/qemu-guest.nix`
 
 - `services.qemuGuest.enable = true`.
