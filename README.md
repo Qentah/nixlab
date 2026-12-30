@@ -51,18 +51,18 @@ NixLab n’est pas une démo publique : c’est **votre** homelab, sur **votre**
 
 ### ✅ Ce qu’il vous faut
 
-- Un serveur ou une VM sous **NixOS 26.11** (`x86_64-linux`).
-- Un poste **Windows 11 avec PowerShell 7**, Git et un client OpenSSH pour le déploiement (la plateforme d’origine du projet).
+- Un serveur ou une VM sous **NixOS 26.11** (`x86_64-linux`). C’est votre poste de développement : vous y travaillez via un tunnel VS Code, sans rien installer côté client.
+- Un poste **Windows 11** (ou tout autre client) avec un client OpenSSH et VS Code, pour vous connecter à la VM. Windows n’a pas besoin de Nix : il reste un simple client SSH/VS Code.
 - Un **nom de domaine** à vous et un DNS géré chez **Infomaniak** pour la configuration fournie.
 - Un compte **Tailscale**, un compte **kDrive** et un **stockage SMB** sur votre réseau local.
 - Vos **accès et secrets** : jeton API Infomaniak, clé Tailscale, identifiants Restic et jeton kDrive.
-- Un peu d’aide pour la première installation si le terminal n’est pas votre terrain de jeu : le [guide technique](AGENTS.md) détaille chaque étape.
+- Un peu d’aide pour la première installation si le terminal n’est pas votre terrain de jeu : le [guide de déploiement](docs/deploy.md) détaille chaque étape.
 
 ### 1. Récupérez le projet
 
-Depuis le dépôt GitHub, récupérez la branche de travail `nixlab_lite` :
+Depuis le dépôt GitHub, récupérez la branche de travail `nixlab_lite` sur votre VM :
 
-```powershell
+```bash
 git clone --branch nixlab_lite https://github.com/Qentah/nixlab.git
 ```
 
@@ -79,7 +79,7 @@ Préparez ensuite vos propres secrets dans `secrets/` en copiant les gabarits `.
 
 ### 3. Déployez et profitez
 
-Suivez le [guide de déploiement](AGENTS.md) : première connexion SSH, transfert du projet vers votre VM, puis installation. Une fois NixLab en place, votre coffre-fort est disponible **uniquement depuis votre réseau local ou votre VPN Tailscale**, et vos sauvegardes tournent toutes seules.
+Suivez le [guide de déploiement](docs/deploy.md) : prérequis, préparation des secrets, puis premier déploiement sur votre VM. Une fois NixLab en place, votre coffre-fort est disponible **uniquement depuis votre réseau local ou votre VPN Tailscale**, et vos sauvegardes tournent toutes seules.
 
 > **🔑 Le conseil le plus important :** votre phrase de passe maître est la clé de votre coffre. Personne ne peut la retrouver pour vous. Choisissez-la longue et unique, et conservez-la en lieu sûr.
 >
@@ -97,7 +97,7 @@ Dans la configuration fournie, uniquement depuis votre réseau local ou votre VP
 
 **Faut-il être informaticien ?**
 
-Pour profiter de votre coffre et de vos fichiers une fois NixLab installé, non : votre navigateur et les applications habituelles suffisent. Pour la mise en route, il faut suivre quelques étapes dans PowerShell et préparer vos accès ; un proche ou un prestataire à l’aise avec un terminal peut vous aider pour la première installation.
+Pour profiter de votre coffre et de vos fichiers une fois NixLab installé, non : votre navigateur et les applications habituelles suffisent. Pour la mise en route, il faut suivre quelques étapes dans un terminal sur la VM et préparer vos accès ; un proche ou un prestataire à l’aise avec un terminal peut vous aider pour la première installation.
 
 **Combien de temps ça prend ?**
 
@@ -123,4 +123,4 @@ Oui. C’est tout l’intérêt des addins : vous ajoutez un module, l’intégr
 
 </div>
 
-<sub>NixLab est un projet de laboratoire personnel en évolution. Pour l’installation, l’exploitation et les conventions techniques, voir [AGENTS.md](AGENTS.md).</sub>
+<sub>NixLab est un projet de laboratoire personnel en évolution. Pour l’installation et l’exploitation, voir le [guide de déploiement](docs/deploy.md) et la [documentation technique](docs/README.md) ; les conventions techniques sont dans [AGENTS.md](AGENTS.md).</sub>

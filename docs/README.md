@@ -4,6 +4,7 @@ Documentation technique détaillée, complémentaire à [../AGENTS.md](../AGENTS
 
 | Document | Contenu |
 | --- | --- |
+| [deploy.md](deploy.md) | Guide de déploiement pas-à-pas : prérequis, `constants.nix`, secrets, premier rebuild, vérifications |
 | [architecture.md](architecture.md) | Structure du flake, `configuration.nix`, `constants.nix`, secrets, scripts, plugins |
 | [services.md](services.md) | Tailscale, Caddy, Vaultwarden, qemu-guest et accès réseau |
 | [backups.md](backups.md) | Restic (LAN/kDrive), miroir kDrive, notifications et alertes |
