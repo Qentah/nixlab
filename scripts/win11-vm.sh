@@ -30,7 +30,8 @@ Variables :
   WIN11_PASSWORD      Mot de passe (défaut : généré dans <kit>/.winpass)
   WIN11_PRODUCT_KEY   Clé produit (défaut : clé générique IoT LTSC)
   WIN11_COMPUTER_NAME Nom NetBIOS (défaut : WINIX)
-  WIN11_OVMF_DIR      Dossier contenant FV/OVMF_{CODE,VARS}.fd
+  WIN11_OVMF_DIR      Dossier contenant FV/OVMF_{CODE,VARS}.fd (défaut :
+                      liens stables /run/libvirt/nix-ovmf/edk2-*)
   WIN11_IMAGES_DIR    Dossier des disques (défaut : /var/lib/libvirt/images)
   WIN11_MAC           Adresse MAC de la carte réseau (défaut : 52:54:00:35:51:10,
                       celle réservée côté DHCP libvirt pour win11RdpHost)
@@ -138,18 +139,29 @@ if virsh -c qemu:///system dominfo "$VM" >/dev/null 2>&1; then
 fi
 
 OVMF_DIR="${WIN11_OVMF_DIR:-}"
-if [[ -z "$OVMF_DIR" ]]; then
-  # Le glob large *OVMF* peut attraper le firmware xen, qui ne démarre pas Windows.
-  for candidate in /nix/store/*-OVMF-[0-9]*-fd; do
-    if [[ -r "$candidate/FV/OVMF_CODE.fd" && -r "$candidate/FV/OVMF_VARS.fd" ]]; then
-      OVMF_DIR="$candidate"
-      break
-    fi
-  done
+if [[ -n "$OVMF_DIR" ]]; then
+  OVMF_CODE="$OVMF_DIR/FV/OVMF_CODE.fd"
+  OVMF_VARS="$OVMF_DIR/FV/OVMF_VARS.fd"
+else
+  # Liens stables fournis par le module libvirtd (inclus dans la closure
+  # système, donc jamais ramassés par le GC) : à préférer à un chemin /nix/store
+  # qui peut disparaître à la prochaine collecte.
+  OVMF_CODE="/run/libvirt/nix-ovmf/edk2-x86_64-code.fd"
+  OVMF_VARS="/run/libvirt/nix-ovmf/edk2-i386-vars.fd"
+  if [[ ! -r "$OVMF_CODE" || ! -r "$OVMF_VARS" ]]; then
+    # Repli : paquet OVMF (non-xen) présent dans le store, s'il n'a pas été GC.
+    OVMF_DIR=""
+    for candidate in /nix/store/*-OVMF-[0-9]*-fd; do
+      if [[ -r "$candidate/FV/OVMF_CODE.fd" && -r "$candidate/FV/OVMF_VARS.fd" ]]; then
+        OVMF_DIR="$candidate"
+        break
+      fi
+    done
+    OVMF_CODE="$OVMF_DIR/FV/OVMF_CODE.fd"
+    OVMF_VARS="$OVMF_DIR/FV/OVMF_VARS.fd"
+  fi
 fi
-OVMF_CODE="$OVMF_DIR/FV/OVMF_CODE.fd"
-OVMF_VARS="$OVMF_DIR/FV/OVMF_VARS.fd"
-[[ -n "$OVMF_DIR" && -r "$OVMF_CODE" && -r "$OVMF_VARS" ]] ||
+[[ -r "$OVMF_CODE" && -r "$OVMF_VARS" ]] ||
   die "firmware OVMF non-xen introuvable (définir WIN11_OVMF_DIR)"
 
 install -d -m 700 "$KIT"
