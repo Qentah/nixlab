@@ -4,7 +4,7 @@ Retour : [../AGENTS.md](../AGENTS.md) · Index : [README.md](README.md)
 
 ## Vue d'ensemble
 
-- Addin : `addins/openclaw.nix`. Paquet : `pkgs.openclaw`, provider natif OpenCode Console (`opencode/...`), Chromium headless pour l'outil browser.
+- Addin : `addins/openclaw.nix`. Paquet : `pkgs.openclaw`, provider natif OpenCode Console (`opencode/...`). Navigateur headless (Chromium) retiré : l'outil `browser` n'est plus activé.
 - Agent Telegram nommé Nixy (`agents.entries.main.identity.name = "Nixy"`, thème « assistante technique », emoji ❄️). Le nom de profil du bot reste à définir séparément dans BotFather.
 - Modèle : `agents.defaults.model.primary` dans l'addin (actuellement `opencode-go/deepseek-v4.1-flash`). Pour changer de modèle : éditer cette clé puis rebuild.
 - Service systemd `openclaw.service`, utilisateur système `openclaw` (groupe `openclaw`).
@@ -44,7 +44,7 @@ Retour : [../AGENTS.md](../AGENTS.md) · Index : [README.md](README.md)
   };
   ```
   La valeur `${...}` est substituée par OpenClaw depuis l'environnement.
-- Outils : `tools.profile = "coding"`, `tools.alsoAllow = [ "browser" "message" ]` (outil `message` pour les quick actions Telegram), `tools.exec.mode = "full"` (aucune approbation demandée ; commandes exécutées sous l'utilisateur `openclaw`).
+- Outils : `tools.profile = "coding"`, `tools.alsoAllow = [ "message" ]` (outil `message` pour les quick actions Telegram ; outil `browser` retiré avec Chromium), `tools.exec.mode = "full"` (aucune approbation demandée ; commandes exécutées sous l'utilisateur `openclaw`).
 - `commands.ownerAllowFrom = [ "telegram:\${TELEGRAM_ALLOWED_USER_ID}" ]`.
 - Gateway sur loopback, auth `trusted-proxy` ; `OPENCLAW_GATEWAY_TOKEN` retiré de l'environnement (`UnsetEnvironment`), car incompatible avec `trusted-proxy`.
 

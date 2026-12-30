@@ -202,14 +202,8 @@ let
     # `message` : envoi de messages avec boutons inline (quick actions Telegram).
     tools = {
       profile = "coding";
-      alsoAllow = [ "browser" "message" ];
+      alsoAllow = [ "message" ];
       exec.mode = "full";
-    };
-
-    browser = {
-      enabled = true;
-      headless = true;
-      executablePath = "${pkgs.chromium}/bin/chromium";
     };
 
     # Plugin Zoho (dépôt Qentah/oc_zoho_mail, épinglé plus haut) : bundle
