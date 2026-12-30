@@ -55,5 +55,5 @@ Les vhosts Caddy sont ajoutés par les addins consommateurs (`vaultwarden.nix`, 
 ## Conventions réseau
 
 - Aucun port applicatif n'est exposé publiquement : Caddy fait reverse proxy sur `127.0.0.1:<port>`.
-- Cockpit (9090) n'est pas ouvert sur le firewall (`openFirewall = false`).
+- Cockpit (9090) n'est pas ouvert sur le firewall (`openFirewall = false`) et n'écoute que sur `127.0.0.1:9090` (`systemd.sockets.cockpit.listenStreams` forcé, plus de bind `*:9090`).
 - SSH (22) est limité aux interfaces `ens18` et `tailscale0`.

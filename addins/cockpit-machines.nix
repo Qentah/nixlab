@@ -1,4 +1,4 @@
-{ config, pkgs, ... }:
+{ config, pkgs, lib, ... }:
 
 let
   constants = import ../constants.nix;
@@ -19,6 +19,13 @@ in
     allowed-origins = [ "https://${constants.cockpitDomain}" ];
     plugins = [ pkgs.cockpit-machines ];
   };
+
+  # Cockpit n'écoute que sur loopback (Caddy fait le reverse proxy).
+  # Le "" vide les ListenStream= du paquet avant d'ajouter la nouvelle valeur.
+  systemd.sockets.cockpit.listenStreams = lib.mkForce [
+    ""
+    "127.0.0.1:${toString config.services.cockpit.port}"
+  ];
 
   # Cockpit n'est joignable que depuis le tailnet ; Caddy fournit le certificat.
   services.caddy.virtualHosts.${constants.cockpitDomain}.extraConfig = ''

@@ -14,6 +14,7 @@ Retour : [../AGENTS.md](../AGENTS.md) · Index : [README.md](README.md)
 ### Cockpit
 
 - `services.cockpit.enable = true`, `openFirewall = false` (port 9090 non ouvert).
+- `systemd.sockets.cockpit.listenStreams` forcé à `[ "" "127.0.0.1:9090" ]` via `lib.mkForce` (le `""` vide le `ListenStream=9090` par défaut du paquet) : Cockpit n'écoute que sur la loopback IPv4, jamais sur `*:9090`.
 - `allowed-origins = [ "https://${constants.cockpitDomain}" ]`.
 - `plugins = [ pkgs.cockpit-machines ]`.
 - Vhost Caddy `constants.cockpitDomain`, limité au tailnet (`@notTailnet` → 403), reverse proxy HTTPS vers `127.0.0.1:9090` avec `tls_insecure_skip_verify` (certificat auto-signé Cockpit).
