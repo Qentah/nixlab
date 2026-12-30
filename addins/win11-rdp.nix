@@ -3,75 +3,25 @@
 let
   constants = import ../constants.nix;
 
-  # Réseau libvirt « default » en 192.168.100.0/24, avec l'IP de la VM Windows 11
-  # réservée côté DHCP. Le réseau est redéfini (UUID et MAC du bridge conservés)
-  # tandis que la réservation DHCP est déclarée dans le XML, de façon idempotente.
-  # La VM cible du forward RDP reste joignable à une adresse fixe.
-  win11Network = pkgs.writeShellScript "win11-network" ''
+  # Réservation DHCP de l'IP de la VM dans le réseau libvirt « default »
+  # (défini par cockpit-machines.nix). Idempotent : n'ajoute l'entrée que si
+  # la MAC n'est pas déjà déclarée.
+  win11DhcpReservation = pkgs.writeShellScript "win11-dhcp-reservation" ''
     set -euo pipefail
     virsh="${lib.getExe' config.virtualisation.libvirtd.package "virsh"}"
     net=default
-    bridge=virbr0
-    ip="${constants.win11Gateway}"
-    netmask="255.255.255.0"
-    rangeStart="${constants.win11DhcpRangeStart}"
-    rangeEnd="${constants.win11DhcpRangeEnd}"
     mac="${constants.win11Mac}"
-    vmName="${constants.win11VmName}"
-    reservedIp="${constants.win11RdpHost}"
 
-    xml() {
-      local uuidBlock="$1" macBlock="$2"
-      cat <<EOF
-    <network>
-      <name>$net</name>
-    $uuidBlock
-      <forward mode='nat'/>
-      <bridge name='$bridge' stp='on' delay='0'/>
-    $macBlock
-      <ip address='$ip' netmask='$netmask'>
-        <dhcp>
-          <range start='$rangeStart' end='$rangeEnd'/>
-          <host mac='$mac' name='$vmName' ip='$reservedIp'/>
-        </dhcp>
-      </ip>
-    </network>
-    EOF
-    }
+    if "$virsh" -c qemu:///system net-dumpxml "$net" --inactive 2>/dev/null \
+      | grep -q "mac='$mac'"; then
+      exit 0
+    fi
 
-    desired() {
-      local cur="$1"
-      grep -q "<bridge name='$bridge'" <<<"$cur" &&
-      grep -q "<ip address='$ip' netmask='$netmask'>" <<<"$cur" &&
-      grep -q "<range start='$rangeStart' end='$rangeEnd'/>" <<<"$cur" &&
-      grep -q "<host mac='$mac' name='$vmName' ip='$reservedIp'/>" <<<"$cur"
-    }
-
-    if "$virsh" -c qemu:///system net-info "$net" >/dev/null 2>&1; then
-      cur="$("$virsh" -c qemu:///system net-dumpxml "$net" --inactive)"
-      if desired "$cur"; then
-        exit 0
-      fi
-      uuid="$("$virsh" -c qemu:///system net-uuid "$net")"
-      macAddr="$(grep -o "mac address='[^']*'" <<<"$cur" | head -1 | sed "s/.*='\(.*\)'/\1/")"
-      uuidBlock="  <uuid>$uuid</uuid>"
-      macBlock=""
-      [ -n "$macAddr" ] && macBlock="  <mac address='$macAddr'/>"
-      tmp="$(mktemp)"
-      xml "$uuidBlock" "$macBlock" > "$tmp"
-      "$virsh" -c qemu:///system net-define "$tmp" >/dev/null
-      rm -f "$tmp"
-      if "$virsh" -c qemu:///system net-info "$net" | grep -q '^Active: *yes'; then
-        "$virsh" -c qemu:///system net-destroy "$net"
-        "$virsh" -c qemu:///system net-start "$net"
-      fi
+    host="<host mac='$mac' name='${constants.win11VmName}' ip='${constants.win11RdpHost}'/>"
+    if "$virsh" -c qemu:///system net-info "$net" 2>/dev/null | grep -q '^Active: *yes'; then
+      "$virsh" -c qemu:///system net-update "$net" add-last ip-dhcp-host "$host" --config --live
     else
-      tmp="$(mktemp)"
-      xml "" "" > "$tmp"
-      "$virsh" -c qemu:///system net-define "$tmp" >/dev/null
-      rm -f "$tmp"
-      "$virsh" -c qemu:///system net-autostart "$net" >/dev/null
-      "$virsh" -c qemu:///system net-start "$net"
+      "$virsh" -c qemu:///system net-update "$net" add-last ip-dhcp-host "$host" --config
     fi
   '';
 in
@@ -100,17 +50,17 @@ in
     };
   };
 
-  # Réseau libvirt « default » en 192.168.100.0/24 et réservation DHCP de la VM.
-  systemd.services.win11-network = {
-    description = "Réseau libvirt default (192.168.100.0/24) + réservation IP ${constants.win11RdpHost}";
+  # Réservation DHCP de l'IP de la VM (référencée par win11RdpHost).
+  systemd.services.win11-dhcp-reservation = {
+    description = "Réserver l'IP ${constants.win11RdpHost} à la VM ${constants.win11VmName}";
     wantedBy = [ "multi-user.target" ];
-    wants = [ "libvirtd.service" ];
-    after = [ "libvirtd.service" ];
-    unitConfig.OnFailure = [ "telegram-failure@win11-network.service" ];
+    wants = [ "cockpit-network.service" ];
+    after = [ "cockpit-network.service" ];
+    unitConfig.OnFailure = [ "telegram-failure@win11-dhcp-reservation.service" ];
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;
-      ExecStart = win11Network;
+      ExecStart = win11DhcpReservation;
     };
   };
 }

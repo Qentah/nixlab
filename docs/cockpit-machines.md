@@ -55,7 +55,7 @@ Script : `scripts/win11-vm.sh` (affiche l'aide avec `--help`).
   - disque qcow2 SATA de 64 Gio (par défaut) ;
   - réseau libvirt `default` (`192.168.100.0/24`) / modèle `e1000e`, MAC `WIN11_MAC` (`52:54:00:35:51:10`) ;
 - ISO requise : Windows 11 Enterprise LTSC 2024 **fr-fr**, fournie par l'utilisateur (licence sous sa responsabilité).
-- Options et variables réglables : `--kit`, `--name`, `--vcpus`, `--memory`, `WIN11_USER`, `WIN11_PASSWORD`, `WIN11_PRODUCT_KEY`, `WIN11_COMPUTER_NAME`, `WIN11_OVMF_DIR`, `WIN11_IMAGES_DIR`, `WIN11_MAC`, `WIN11_NET_IP`, `WIN11_NET_IP_HOST`, `WIN11_VIRTIO_URL` (voir `--help`).
+- Options et variables réglables : `--kit`, `--name`, `--vcpus`, `--memory`, `WIN11_USER`, `WIN11_PASSWORD`, `WIN11_PRODUCT_KEY`, `WIN11_COMPUTER_NAME`, `WIN11_OVMF_DIR`, `WIN11_IMAGES_DIR`, `WIN11_MAC`, `COCKPIT_NET_IP`, `COCKPIT_NET_IP_HOST`, `WIN11_VIRTIO_URL` (voir `--help`).
 - Gabarit de réponse : `scripts/win11-autounattend.xml`.
 
 Après création, le script affiche les commandes utiles (`virsh ... send-key`, capture d'écran via `virsh ... screenshot`).
@@ -65,11 +65,17 @@ Après création, le script affiche les commandes utiles (`virsh ... send-key`, 
 - Le forward TCP au niveau du nœud `tcp://<hostname>:3389` → `tcp://192.168.100.100:3389` est déclaré dans Nix par l'unité `win11-rdp-serve` (oneshot, `tailscale serve --yes --bg --tcp 3389 tcp://<win11RdpHost>:3389`).
 - Le module nixpkgs `services.tailscale.serve` ne couvre que les Tailscale Services (`svc:`), pas ce forward TCP du nœud : c'est pourquoi un service systemd dédié est utilisé.
 - Vérification : `tailscale serve status` (ou `tailscale serve status --json`), côté client RDP : `nixlab-lite:3389`.
-- Le réseau libvirt `default` est en `192.168.100.0/24` (bridge `virbr0` en `192.168.100.1`) et l'IP `win11RdpHost` (`192.168.100.100`) est **réservée** au DHCP pour la MAC `win11Mac` (`52:54:00:35:51:10`), par l'unité `win11-network` (oneshot, idempotente).
-- `scripts/win11-vm.sh` fixe la MAC de la carte réseau (`WIN11_MAC`, même valeur par défaut) et le sous-réseau (`WIN11_NET_IP`, `WIN11_NET_IP_HOST`) pour que la réservation s'applique bien à la VM.
+- Le réseau libvirt `default` est en `192.168.100.0/24` (bridge `virbr0` en `192.168.100.1`, déclaré par l'unité `cockpit-network` de `addins/cockpit-machines.nix`) et l'IP `win11RdpHost` (`192.168.100.100`) est **réservée** au DHCP pour la MAC `win11Mac` (`52:54:00:35:51:10`), par l'unité `win11-dhcp-reservation` (oneshot, idempotente).
+- `scripts/win11-vm.sh` fixe la MAC de la carte réseau (`WIN11_MAC`, même valeur par défaut) et le sous-réseau (`COCKPIT_NET_IP`, `COCKPIT_NET_IP_HOST`) pour que la réservation s'applique bien à la VM.
 
-### Réseau libvirt et réservation DHCP (`win11-network`)
+### Réseau libvirt `default` (`cockpit-network`)
 
-- Redéfinit le réseau `default` : `192.168.100.1/24`, plage DHCP `192.168.100.2`–`192.168.100.254`, réservation `<host mac='52:54:00:35:51:10' name='win11-iot' ip='192.168.100.100'/>` ; UUID et MAC du bridge sont conservés, puis le réseau est recréé s'il était actif.
-- Vérification : `virsh -c qemu:///system net-dumpxml default --inactive | grep -E '192.168.100|52:54:00:35:51:10'` et `ip -4 addr show virbr0`.
-- Si l'IP, la MAC ou le sous-réseau changent : mettre à jour `win11RdpHost` / `win11Mac` / `win11Gateway` / `win11DhcpRangeStart` / `win11DhcpRangeEnd` dans `constants.nix` (et les `WIN11_*` côté script si la VM est recréée), puis rebuild.
+- `addins/cockpit-machines.nix` redéfinit le réseau `default` : gateway `cockpitNetworkGateway` (`192.168.100.1`), plage DHCP `cockpitNetworkDhcpRangeStart`–`cockpitNetworkDhcpRangeEnd` (`192.168.100.2`–`192.168.100.254`), bridge `virbr0` ; UUID et MAC du bridge sont conservés, puis le réseau est recréé s'il était actif.
+- Les réservations DHCP par VM sont gérées par les addins consommateurs (`win11-rdp.nix` pour la VM Windows 11).
+- Vérification : `virsh -c qemu:///system net-dumpxml default --inactive | grep -E '192.168.100'` et `ip -4 addr show virbr0`.
+
+### Réservation DHCP Windows 11 (`win11-dhcp-reservation`)
+
+- Ajoute `<host mac='52:54:00:35:51:10' name='win11-iot' ip='192.168.100.100'/>` au réseau `default` (après `cockpit-network.service`).
+- Vérification : `virsh -c qemu:///system net-dumpxml default --inactive | grep 52:54:00:35:51:10`.
+- Si l'IP, la MAC ou le sous-réseau changent : mettre à jour `cockpitNetwork*` / `win11Mac` / `win11RdpHost` dans `constants.nix` (et les `WIN11_*`/`COCKPIT_NET_*` côté script si la VM est recréée), puis rebuild.

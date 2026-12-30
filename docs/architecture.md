@@ -194,7 +194,8 @@ Valeurs disponibles :
 - `repoDir`, `secretsDir`
 - `caddyEnvFile`, `resticRcloneConfigFile`, `resticPasswordFile`, `tailscaleAuthKeyFile`, `telegramEnvFile`, `zohoEnvFile`
 - `kdriveDriveId`, `kdriveSyncTokenFile`
-- `win11VmName`, `win11RdpHost`, `win11Mac`, `win11Gateway`, `win11DhcpRangeStart`, `win11DhcpRangeEnd` (VM Windows 11 et réseau libvirt `default` `192.168.100.0/24` avec réservation DHCP)
+- `cockpitNetworkGateway`, `cockpitNetworkDhcpRangeStart`, `cockpitNetworkDhcpRangeEnd` (réseau libvirt `default` `192.168.100.0/24` partagé par Cockpit et les VM)
+- `win11VmName`, `win11RdpHost`, `win11Mac` (VM Windows 11 et éventuelle réservation DHCP dans ce réseau)
 
 ## `secrets/`
 
