@@ -3,5 +3,5 @@ secrets/**
 !secrets/**/
 !secrets/**/*.example
 
-# Ignore .dsh folder
-.dsh/
+# Ignore .local folder
+.local/
