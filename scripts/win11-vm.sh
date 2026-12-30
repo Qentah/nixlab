@@ -34,6 +34,8 @@ Variables :
   WIN11_IMAGES_DIR    Dossier des disques (défaut : /var/lib/libvirt/images)
   WIN11_MAC           Adresse MAC de la carte réseau (défaut : 52:54:00:35:51:10,
                       celle réservée côté DHCP libvirt pour win11RdpHost)
+  WIN11_NET_IP        IP du bridge du réseau « default » (défaut : 192.168.100.1)
+  WIN11_NET_IP_HOST   IP réservée à la VM dans ce réseau (défaut : 192.168.100.100)
   WIN11_VIRTIO_URL    URL de téléchargement de virtio-win.iso
 
 Le disque est un qcow2 SATA de 64 Gio, le réseau NAT « default », le TPM 2.0
@@ -57,6 +59,8 @@ VCPUS="${WIN11_VCPUS:-4}"
 MEMORY="${WIN11_MEMORY:-4096}"
 IMAGES_DIR="${WIN11_IMAGES_DIR:-/var/lib/libvirt/images}"
 WIN11_MAC="${WIN11_MAC:-52:54:00:35:51:10}"
+WIN11_NET_IP="${WIN11_NET_IP:-192.168.100.1}"
+WIN11_NET_IP_HOST="${WIN11_NET_IP_HOST:-192.168.100.100}"
 VIRTIO_URL="${WIN11_VIRTIO_URL:-https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso}"
 
 while (($#)); do
@@ -110,6 +114,9 @@ done
 [[ "$MEMORY" =~ ^[1-9][0-9]*$ ]] || die "--memory doit être un entier positif (Mio)"
 [[ "$VM" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "nom de VM invalide : $VM"
 [[ "$WIN11_MAC" =~ ^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$ ]] || die "adresse MAC invalide : $WIN11_MAC"
+[[ "$WIN11_NET_IP" =~ ^([0-9]{1,3}\.){3}1$ ]] || die "WIN11_NET_IP doit finir par .1 : $WIN11_NET_IP"
+[[ "$WIN11_NET_IP_HOST" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || die "WIN11_NET_IP_HOST invalide : $WIN11_NET_IP_HOST"
+[[ "${WIN11_NET_IP%.*}" == "${WIN11_NET_IP_HOST%.*}" ]] || die "WIN11_NET_IP_HOST doit être dans le réseau de WIN11_NET_IP"
 [[ -d "$IMAGES_DIR" ]] || die "dossier d'images introuvable : $IMAGES_DIR"
 
 for cmd in virsh virt-install; do
@@ -207,13 +214,14 @@ ensure_default_network() {
   if ! virsh -c qemu:///system net-info default >/dev/null 2>&1; then
     local net_xml
     net_xml="$(mktemp)"
-    cat > "$net_xml" <<'XML'
+    cat > "$net_xml" <<XML
 <network>
   <name>default</name>
   <bridge name='virbr0' stp='on' delay='0'/>
-  <ip address='192.168.122.1' netmask='255.255.255.0'>
+  <ip address='${WIN11_NET_IP}' netmask='255.255.255.0'>
     <dhcp>
-      <range start='192.168.122.2' end='192.168.122.254'/>
+      <range start='${WIN11_NET_IP%.*}.2' end='${WIN11_NET_IP%.*}.254'/>
+      <host mac='$WIN11_MAC' name='$VM' ip='$WIN11_NET_IP_HOST'/>
     </dhcp>
   </ip>
 </network>
