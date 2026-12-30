@@ -1,4 +1,4 @@
-{ config, ... }:
+{ config, pkgs, ... }:
 
 let
   constants = import ./constants.nix;
@@ -85,6 +85,10 @@ in
   networking.firewall.interfaces.ens18.allowedTCPPorts = [ 22 ];
 
   programs.git.enable = true;
+
+  # Outils d'exploitation absents du PATH par défaut de la VM :
+  # restauration manuelle Restic et lecture JSON.
+  environment.systemPackages = [ pkgs.restic pkgs.jq ];
 
   users.users.admin = {
     isNormalUser = true;
