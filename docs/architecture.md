@@ -176,9 +176,9 @@ flowchart LR
   - Port 22 autorisé uniquement sur les interfaces `ens18` (LAN, adresse DHCP donc sans sous-réseau fixe) et `tailscale0`.
 - Utilisateur `admin` : normal, groupe `wheel`, `homeMode = "750"` (le groupe `users` peut lire le code de `~/nixlab` ; `secrets/` reste en 700).
 - Sudo : `NOPASSWD` limité à `/run/current-system/sw/bin/nixos-rebuild`.
-- Générations et GC :
-  - `nixlab-prune-generations` (service oneshot + path unit sur `/run/current-system`) garde les 5 dernières générations système (`nix-env --delete-generations +5`) puis lance `nix-collect-garbage`.
-  - `nix.gc` hebdomadaire avec `--delete-older-than 14d` purge aussi les anciens chemins du store.
+- Générations et GC (rôles séparés) :
+  - `nixlab-prune-generations` (service oneshot + path unit sur `/run/current-system`) supprime les générations système au-delà des 5 dernières (`nix-env --delete-generations +5`) ; il ne lance plus `nix-collect-garbage`.
+  - `nix.gc` hebdomadaire avec `--delete-older-than 14d` est le seul mécanisme de collecte du store.
 - `stateVersion = "26.11"`, `flake.lock` épingle nixpkgs.
 - Git installé (`programs.git.enable = true`).
 

@@ -23,8 +23,8 @@ in
   nix.settings.max-jobs = 1;
   nix.settings.cores = 2;
 
-  # Ramasse-miettes hebdomadaire : en complément de nixlab-prune-generations
-  # (au démarrage), purge les anciens chemins du store.
+  # Ramasse-miettes hebdomadaire : seul mécanisme de collecte du store.
+  # La suppression des générations est confiée à nixlab-prune-generations.
   nix.gc = {
     automatic = true;
     dates = "weekly";
@@ -40,14 +40,15 @@ in
     OOMPolicy = "continue";
   };
 
-  # Après chaque bascule, ne garder que les 5 dernières générations et purger le store.
+  # Après chaque bascule, ne garder que les 5 dernières générations système.
+  # Seule la suppression des générations est faite ici ; la collecte du store
+  # reste confiée au nix.gc hebdomadaire ci-dessus (séparation des rôles).
   systemd.services.nixlab-prune-generations = {
     description = "Purge des générations NixOS au-delà des cinq dernières";
     wantedBy = [ "multi-user.target" ];
     serviceConfig.Type = "oneshot";
     script = ''
       ${config.nix.package}/bin/nix-env --profile /nix/var/nix/profiles/system --delete-generations +5
-      ${config.nix.package}/bin/nix-collect-garbage
     '';
   };
 
