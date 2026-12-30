@@ -252,8 +252,9 @@ let
 in
 {
   # nixpkgs marque OpenClaw "insecure" (prompt injection, accès système par défaut).
-  # Autorisation explicite pour cette version seulement ; le service tourne sans sudo.
-  nixpkgs.config.permittedInsecurePackages = [ "openclaw-2026.10.5" ];
+  # Autorisation explicite pour la version courante de `pkgs.openclaw` (suit
+  # automatiquement `version`) ; le service tourne sans sudo.
+  nixpkgs.config.permittedInsecurePackages = [ "openclaw-${version}" ];
 
   # OpenClaw (et ses dépendances Node) produit énormément de fichiers : l'optimisation
   # du store par hardlinks coûte cher en RAM au nix-daemon (bridé à 4 Gio) et fragilise

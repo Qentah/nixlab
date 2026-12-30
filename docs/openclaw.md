@@ -98,7 +98,7 @@ CDN/Control UI via Caddy :
 
 ## Build et paquet `insecure`
 
-- OpenClaw est marqué `insecure` (absent de cache.nixos.org) : `nixpkgs.config.permittedInsecurePackages = [ "openclaw-2026.10.5" ]`.
+- OpenClaw est marqué `insecure` (absent de cache.nixos.org) : `nixpkgs.config.permittedInsecurePackages = [ "openclaw-${version}" ]` (suit automatiquement `pkgs.openclaw.version`).
 - L'addin surcharge `buildPhase` pour récupérer le `dist` précompilé des tarballs npm officiels `openclaw` et `@openclaw/ai` (version de `pkgs.openclaw`, hash SRI épinglés dans `openclawDist` / `openclawAi`) au lieu de lancer le build TypeScript local (tsdown/tsc, ~5 Go de RSS).
 - `pnpmConfigHook` installe les dépendances hors ligne.
 - Le `dist` publié fournit `control-ui` et `build-info.json` ensemble, ce qui évite le 503 (buildId divergent) du build nixpkgs.
