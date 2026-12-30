@@ -9,6 +9,154 @@ Retour : [../AGENTS.md](../AGENTS.md) · Index : [README.md](README.md)
 - Branche de travail : `nixlab_lite`. `main` est la version stable, publiée uniquement à la demande (`remote.env` → `https://github.com/Qentah/nixlab.git`).
 - Pas de Nix sous Windows : les builds et validations se font toujours sur la VM.
 
+## Schéma d'ensemble
+
+Le système se lit en cinq sous-schémas indépendants : construction du flake, réseau et accès, services exposés, sauvegardes/alertes, puis secrets.
+
+### 1. Construction du flake et déploiement
+
+```mermaid
+flowchart LR
+  subgraph inputs["Entrées du flake"]
+    NP["nixpkgs<br/>nixos-26.11"]
+    HW["hardware-configuration.nix<br/>(hors dépôt)"]
+    CONST["constants.nix"]
+  end
+
+  MODS["flake.nix<br/>modules = configuration.nix<br/>+ addins/*.nix"]
+
+  subgraph repo["~/nixlab (branche nixlab_lite)"]
+    SRC["sources + addins"]
+    REBUILD["scripts/rebuild.sh<br/>copie sans secrets/ ni .git"]
+  end
+
+  NIX["nix-daemon<br/>max-jobs=1 · MemoryMax=4G"]
+  SYS["nouvelle génération<br/>systemd-boot / EFI"]
+  GC["GC : 5 dernières générations<br/>+ purge store > 14j"]
+
+  NP --> MODS
+  HW --> MODS
+  CONST --> MODS
+  SRC --> MODS
+  MODS --> REBUILD
+  REBUILD -->|"nixos-rebuild switch --flake #nixlab"| NIX
+  NIX --> SYS
+  NIX --> GC
+  SRC -->|"git push (demande explicite)"| GH["GitHub Qentah/nixlab"]
+```
+
+### 2. Réseau et accès
+
+```mermaid
+flowchart LR
+  subgraph clients["Clients"]
+    W11["Windows 11"]
+  end
+
+  subgraph net["Exposition réseau"]
+    ENS18["ens18<br/>LAN · DHCP · port 22"]
+    TSIF["tailscale0<br/>port 22"]
+    TUN["vscode-tunnel<br/>Remote Tunnels"]
+    CADDY["Caddy<br/>HTTPS auto"]
+  end
+
+  subgraph ext["Externes"]
+    TS["Tailscale tailnet"]
+    INF["Infomaniak DNS"]
+    GH["GitHub"]
+  end
+
+  W11 -->|"SSH"| ENS18
+  W11 -->|"SSH tailnet"| TSIF
+  W11 -->|"VS Code"| TUN
+  TUN --> GH
+  TSIF --- TS
+  CADDY -.->|"ACME DNS-01"| INF
+  CADDY -->|"reverse_proxy"| SVC["Vaultwarden · Cockpit · OpenClaw"]
+```
+
+### 3. Services exposés
+
+```mermaid
+flowchart LR
+  CADDY["Caddy<br/>vhosts HTTPS"]
+
+  subgraph lan["Services"]
+    VW["Vaultwarden<br/>127.0.0.1:vaultwardenPort"]
+    CK["Cockpit<br/>KVM/libvirt"]
+    OC["OpenClaw<br/>127.0.0.1:openclawPort"]
+  end
+
+  subgraph inv["Invités et extensions"]
+    WIN["VM Windows 11<br/>OVMF · TPM 2.0"]
+    PLUG["plugins/<br/>workshop-notice-mute<br/>MCP Zoho (oc_zoho_mail)"]
+  end
+
+  TG["Telegram"]
+  ZO["Zoho Mail"]
+
+  CADDY --> VW
+  CADDY --> CK
+  CADDY --> OC
+  CK --> WIN
+  OC --> PLUG
+  OC -.->|"bot"| TG
+  PLUG -.->|"MCP"| ZO
+```
+
+### 4. Sauvegardes et alertes
+
+```mermaid
+flowchart LR
+  VW["Vaultwarden<br/>vaultwardenBackupDir"]
+
+  subgraph bk["restic.nix (flock, cibles)"]
+    RLAN["cible lan<br/>hourly · keep-within 7d"]
+    RKD["cible kdrive<br/>daily · keep-last 5"]
+  end
+
+  KS["kdrive-sync<br/>miroir kDrive → SMB"]
+  NF["notify.nix<br/>telegram-failure@ · rappel mensuel"]
+
+  LAN["Stockage SMB LAN"]
+  KD["kDrive"]
+  TG["Telegram"]
+  ZO["Zoho Mail"]
+
+  VW --> RLAN
+  VW --> RKD
+  RLAN -->|"rclone lan"| LAN
+  RKD -->|"rclone kdrive"| KD
+  KD -->|"lecture"| KS
+  KS -->|"écriture"| LAN
+  RLAN -.->|"OnFailure"| NF
+  RKD -.->|"OnFailure"| NF
+  KS -.->|"OnFailure"| NF
+  NF -->|"alerte"| TG
+  NF -.->|"repli"| ZO
+```
+
+### 5. Secrets (lus au runtime)
+
+```mermaid
+flowchart LR
+  subgraph sec["secrets/ (hors Git, hors store)"]
+    S1["caddy/caddy.env"]
+    S2["restic/password<br/>restic/rclone.conf"]
+    S3["kdrive-sync/token.json"]
+    S4["tailscale/tailscale.authkey"]
+    S5["telegram/agent.env"]
+    S6["zoho/zoho.env"]
+  end
+
+  S1 --> A1["caddy"]
+  S2 --> A2["restic"]
+  S3 --> A3["kdrive-sync"]
+  S4 --> A4["tailscale"]
+  S5 --> A5["openclaw · notify"]
+  S6 --> A5
+```
+
 ## `flake.nix`
 
 - Entrée `nixpkgs` : `github:NixOS/nixpkgs/nixos-26.11`.
