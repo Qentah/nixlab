@@ -194,7 +194,7 @@ Valeurs disponibles :
 - `repoDir`, `secretsDir`
 - `caddyEnvFile`, `resticRcloneConfigFile`, `resticPasswordFile`, `tailscaleAuthKeyFile`, `telegramEnvFile`, `zohoEnvFile`
 - `kdriveDriveId`, `kdriveSyncTokenFile`
-- `win11VmName`, `win11RdpHost` (IP de la VM Windows 11 attribuée par le DHCP libvirt `default`, non réservée)
+- `win11VmName`, `win11RdpHost`, `win11Mac` (VM Windows 11 et IP réservée côté DHCP libvirt `default` pour cette MAC)
 
 ## `secrets/`
 

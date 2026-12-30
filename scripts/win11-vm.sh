@@ -32,6 +32,8 @@ Variables :
   WIN11_COMPUTER_NAME Nom NetBIOS (défaut : WINIX)
   WIN11_OVMF_DIR      Dossier contenant FV/OVMF_{CODE,VARS}.fd
   WIN11_IMAGES_DIR    Dossier des disques (défaut : /var/lib/libvirt/images)
+  WIN11_MAC           Adresse MAC de la carte réseau (défaut : 52:54:00:35:51:10,
+                      celle réservée côté DHCP libvirt pour win11RdpHost)
   WIN11_VIRTIO_URL    URL de téléchargement de virtio-win.iso
 
 Le disque est un qcow2 SATA de 64 Gio, le réseau NAT « default », le TPM 2.0
@@ -54,6 +56,7 @@ VM="${WIN11_VM_NAME:-win11-iot}"
 VCPUS="${WIN11_VCPUS:-4}"
 MEMORY="${WIN11_MEMORY:-4096}"
 IMAGES_DIR="${WIN11_IMAGES_DIR:-/var/lib/libvirt/images}"
+WIN11_MAC="${WIN11_MAC:-52:54:00:35:51:10}"
 VIRTIO_URL="${WIN11_VIRTIO_URL:-https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso}"
 
 while (($#)); do
@@ -106,6 +109,7 @@ done
 [[ "$VCPUS" =~ ^[1-9][0-9]*$ ]] || die "--vcpus doit être un entier positif"
 [[ "$MEMORY" =~ ^[1-9][0-9]*$ ]] || die "--memory doit être un entier positif (Mio)"
 [[ "$VM" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "nom de VM invalide : $VM"
+[[ "$WIN11_MAC" =~ ^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$ ]] || die "adresse MAC invalide : $WIN11_MAC"
 [[ -d "$IMAGES_DIR" ]] || die "dossier d'images introuvable : $IMAGES_DIR"
 
 for cmd in virsh virt-install; do
@@ -238,7 +242,7 @@ virt-install \
   --cdrom "$WINISO" \
   --disk "path=$KIT/virtio-win.iso,device=cdrom" \
   --disk "path=$UNATTEND_ISO,device=cdrom" \
-  --network "network=default,model=e1000e" \
+  --network "network=default,model=e1000e,mac=$WIN11_MAC" \
   --graphics vnc,listen=127.0.0.1 \
   --video qxl \
   --noautoconsole

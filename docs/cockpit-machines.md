@@ -65,4 +65,11 @@ Après création, le script affiche les commandes utiles (`virsh ... send-key`, 
 - Le forward TCP au niveau du nœud `tcp://<hostname>:3389` → `tcp://192.168.122.57:3389` est déclaré dans Nix par l'unité `win11-rdp-serve` (oneshot, `tailscale serve --yes --bg --tcp 3389 tcp://<win11RdpHost>:3389`).
 - Le module nixpkgs `services.tailscale.serve` ne couvre que les Tailscale Services (`svc:`), pas ce forward TCP du nœud : c'est pourquoi un service systemd dédié est utilisé.
 - Vérification : `tailscale serve status` (ou `tailscale serve status --json`), côté client RDP : `nixlab-lite:3389`.
-- L'IP `win11RdpHost` (`constants.nix`) est celle attribuée par le DHCP du réseau libvirt `default` (`192.168.122.0/24`), non réservée : si elle change, mettre à jour `win11RdpHost` dans `constants.nix` puis rebuild, ou réserver l'IP côté libvirt (`virsh net-update default` / bail DHCP statique).
+- L'IP `win11RdpHost` (`constants.nix`) est **réservée** au DHCP du réseau libvirt `default` (`192.168.122.0/24`) pour la MAC `win11Mac` (`52:54:00:35:51:10`) par l'unité `win11-dhcp-reservation` (oneshot, `virsh net-update ... add-last ip-dhcp-host --config --live`, idempotente : elle ne fait rien si la MAC est déjà déclarée).
+- `scripts/win11-vm.sh` fixe la MAC de la carte réseau (`WIN11_MAC`, même valeur par défaut) pour que la réservation s'applique bien à la VM.
+
+### Réservation DHCP (`win11-dhcp-reservation`)
+
+- Ajoute `<host mac='52:54:00:35:51:10' ip='192.168.122.57'/>` au réseau `default`.
+- Vérification : `virsh -c qemu:///system net-dumpxml default --inactive | grep 52:54:00:35:51:10`.
+- Si l'IP ou la MAC change : mettre à jour `win11RdpHost` / `win11Mac` dans `constants.nix` (et `WIN11_MAC` côté script si la VM est recréée), puis rebuild.

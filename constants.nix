@@ -21,8 +21,9 @@ rec {
   kdriveDriveId = "2743823"; # A modifer selon votre compte kDrive
   kdriveSyncTokenFile = "${secretsDir}/kdrive-sync/token.json";
 
-  # VM Windows 11 (libvirt) et IP que lui attribue le DHCP du réseau « default ».
-  # Non réservée : si elle change, mettre à jour win11RdpHost (ou réserver l'IP).
+  # VM Windows 11 (libvirt) : IP fixe réservée côté DHCP du réseau « default »
+  # pour la MAC de la VM (win11Mac). Le forward RDP Tailscale cible cette IP.
   win11VmName = "win11-iot";
   win11RdpHost = "192.168.122.57";
+  win11Mac = "52:54:00:35:51:10";
 }
