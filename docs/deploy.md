@@ -50,7 +50,7 @@ Chaque gabarit `*.example` se copie vers son fichier réel, à côté, avec des 
 | `secrets/caddy/caddy.env.example` | `secrets/caddy/caddy.env` | `INFOMANIAK_API_TOKEN` |
 | `secrets/kdrive-sync/token.json.example` | `secrets/kdrive-sync/token.json` | Jeton OAuth kDrive (JSON) |
 | `secrets/restic/password.example` | `secrets/restic/password` | Phrase de passe du dépôt Restic |
-| `secrets/restic/rclone.conf.example` | `secrets/restic/rclone.conf` | Remotes `lan-storage` / `kdrive-storage` et alias `lan` / `kdrive` (mots de passe via `rclone obscure -`) |
+| `secrets/restic/rclone.conf.example` | `secrets/restic/rclone.conf` | Remotes LAN `lan-storage` et alias `lan` (mots de passe via `rclone obscure -`) ; le remote kDrive `[kdrive-native]` est généré au runtime dans `/var/lib/kdrive-sync/rclone.conf` depuis `token.json` |
 | `secrets/tailscale/tailscale.authkey.example` | `secrets/tailscale/tailscale.authkey` | Clé d'auth Tailscale (`tskey-auth-...`) |
 | `secrets/telegram/agent.env.example` | `secrets/telegram/agent.env` | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USER_ID`, `OPENCODE_API_KEY` |
 | `secrets/zoho/zoho.env.example` | `secrets/zoho/zoho.env` | `ZOHO_CLIENT_ID`, `ZOHO_CLIENT_SECRET`, `ZOHO_REFRESH_TOKEN`, `ZOHO_DC`, `ZOHO_FROM` (`ZOHO_ACCOUNT_ID` optionnel) |
@@ -88,7 +88,7 @@ Ces étapes demandent une action manuelle après le premier rebuild :
 
 - **Tunnel VS Code + accès GitHub** : authentification GitHub (`code tunnel user login --provider github`), redémarrage du service, clé de déploiement `/home/admin/.ssh/github_nixlab`. Procédure complète : [vscode-tunnel.md](vscode-tunnel.md).
 - **Sauvegardes manuelles** : vérifiez le premier cycle et lancez une sauvegarde à la demande (`sudo systemctl start vaultwarden-backups-lan.service`, puis `-kdrive`). Voir [backups.md](backups.md).
-- **Miroir kDrive** : le fichier d'état `/var/lib/kdrive-sync/rclone.conf` est généré au premier passage ; relancez `kdrive-sync.service` après avoir modifié le remote.
+- **Miroir kDrive** : le fichier d'état partagé `/var/lib/kdrive-sync/rclone.conf` (généré au premier passage par le script partagé `lib/kdrive-state.nix`, appelé par les `preStart` de `kdrive-sync` et de `restic`, verrouillé et atomique) porte le remote `[kdrive-native]` ; relancez le service concerné après avoir modifié le remote.
 - **Vaultwarden** : créez votre compte, puis restreignez les inscriptions (`SIGNUPS_ALLOWED`) si le service est joignable depuis un réseau partagé.
 
 ## 6. Vérifications post-déploiement

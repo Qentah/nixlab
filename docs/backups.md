@@ -14,17 +14,28 @@ Retour : [../AGENTS.md](../AGENTS.md) · Index : [README.md](README.md)
 
 Sauvegarde `constants.vaultwardenBackupDir` vers deux cibles :
 
-| Cible | Planning | Rétention | Dépôt |
-| --- | --- | --- | --- |
-| `lan` | Horaire (`hourly`) | `--keep-within 7d` | `rclone:lan:vaultwarden` |
-| `kdrive` | Quotidien (`daily`) | `--keep-last 5` | `rclone:kdrive:vaultwarden` |
+| Cible | Planning | Rétention | Dépôt | Config rclone |
+| --- | --- | --- | --- | --- |
+| `lan` | Horaire (`hourly`) | `--keep-within 7d` | `rclone:lan:vaultwarden` | `constants.resticRcloneConfigFile` |
+| `kdrive` | Quotidien (`daily`) | `--keep-last 5` | `rclone:kdrive-native:Backup/lab/vaultwarden` | `constants.kdriveRcloneConfigFile` |
 
 Configuration `services.restic.backups.vaultwarden-<cible>` :
 
-- `rcloneConfigFile = constants.resticRcloneConfigFile`
+- `repository` et `rcloneConfigFile` propres à chaque cible (voir tableau ; le backend kDrive est le backend natif rclone `kdrive`, plus de WebDAV ni d'alias `kdrive`).
 - `passwordFile = constants.resticPasswordFile`
 - `paths = [ constants.vaultwardenBackupDir ]`
 - `initialize = true`, `timerConfig = null`
+
+Fichier d'état partagé `constants.kdriveRcloneConfigFile` (`/var/lib/kdrive-sync/rclone.conf`) :
+
+- Utilisé par la cible `kdrive` (`RCLONE_CONFIG`) et par `kdrive-sync` : un seul refresh OAuth kDrive.
+- Créé au runtime par le script partagé `lib/kdrive-state.nix` (appelé en `preStart` par la cible `kdrive` et par `kdrive-sync`) si le fichier est absent ou vide :
+  - idempotent : sort si le fichier existe et n'est pas vide, re-vérifie après verrou ;
+  - verrouillé : `flock` sur `constants.kdriveStateLockFile` (`/run/kdrive-sync-state.lock`) pour éviter une double création concurrente ;
+  - atomique : écrit dans un fichier temporaire (`umask 077`, `install -m 600`), puis `mv -f` (jamais de fichier tronqué) ;
+  - contenu : copie de `constants.resticRcloneConfigFile` + section `[kdrive-native]` (jeton `jq -c .` lu depuis `constants.kdriveSyncTokenFile`).
+- Le contenu du jeton n'est jamais interpolé dans le store Nix (lecture au runtime).
+- Le jeton `constants.kdriveSyncTokenFile` n'est lu qu'à la création du fichier d'état ; rclone réécrit ensuite son refresh token dans ce fichier. Régénérer `secrets/kdrive-sync/token.json` avant de supprimer le fichier d'état.
 
 Orchestration :
 
@@ -52,8 +63,8 @@ sudo systemctl start vaultwarden-backups-kdrive.service
 - Garde-fou : `--max-delete 100` (plafond de suppressions par passage), `--create-empty-src-dirs`.
 - `rclone` est ajouté à `environment.systemPackages`.
 - `OnFailure=` sur `telegram-failure@kdrive-sync.service`.
-- Fichier d'état : `/var/lib/kdrive-sync/rclone.conf` (`StateDirectory = "kdrive-sync"`, `0700`).
-  - Généré au premier passage par `preStart` : copie de `constants.resticRcloneConfigFile` + ajout du remote :
+- Fichier d'état partagé avec `restic` (cible `kdrive`) : `constants.kdriveRcloneConfigFile` (`/var/lib/kdrive-sync/rclone.conf`, `StateDirectory = "kdrive-sync"`, `0700`). Un seul refresh OAuth kDrive pour les deux addins.
+  - Généré au premier passage par `preStart` via le script partagé `lib/kdrive-state.nix` (idempotent, verrou `flock`, écriture atomique) : copie de `constants.resticRcloneConfigFile` + ajout du remote :
     ```ini
     [kdrive-native]
     type = kdrive
@@ -61,7 +72,7 @@ sudo systemctl start vaultwarden-backups-kdrive.service
     root_folder_id = private
     token = <contenu JSON de constants.kdriveSyncTokenFile>
     ```
-  - Le `preStart` sort immédiatement si le fichier existe déjà (rclone doit pouvoir réécrire son refresh token dans ce fichier hors dépôt).
+  - Le script ne fait rien si le fichier existe déjà et n'est pas vide (rclone doit pouvoir réécrire son refresh token dans ce fichier hors dépôt).
   - Pour changer de remote : supprimer ou éditer `/var/lib/kdrive-sync/rclone.conf` sur la VM, puis relancer le service.
 - Dépend de l'addin `restic` et du secret kDrive (`secrets/kdrive-sync/token.json`, `kdriveDriveId`).
 

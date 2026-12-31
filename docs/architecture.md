@@ -126,7 +126,7 @@ flowchart LR
   VW --> RLAN
   VW --> RKD
   RLAN -->|"rclone lan"| LAN
-  RKD -->|"rclone kdrive"| KD
+  RKD -->|"rclone kdrive-native"| KD
   KD -->|"lecture"| KS
   KS -->|"écriture"| LAN
   RLAN -.->|"OnFailure"| NF
@@ -142,7 +142,7 @@ flowchart LR
 flowchart LR
   subgraph sec["secrets/ (hors Git, hors store)"]
     S1["caddy/caddy.env"]
-    S2["restic/password<br/>restic/rclone.conf"]
+    S2["restic/password<br/>restic/rclone.conf<br/>(remotes LAN)"]
     S3["kdrive-sync/token.json"]
     S4["tailscale/tailscale.authkey"]
     S5["telegram/agent.env"]
@@ -151,7 +151,7 @@ flowchart LR
 
   S1 --> A1["caddy"]
   S2 --> A2["restic"]
-  S3 --> A3["kdrive-sync"]
+  S3 --> A3["kdrive-sync<br/>restic (cible kdrive)"]
   S4 --> A4["tailscale"]
   S5 --> A5["openclaw · notify"]
   S6 --> A5
@@ -193,7 +193,7 @@ Valeurs disponibles :
 - `vaultwardenBackupDir`
 - `repoDir`, `secretsDir`
 - `caddyEnvFile`, `resticRcloneConfigFile`, `resticPasswordFile`, `tailscaleAuthKeyFile`, `telegramEnvFile`, `zohoEnvFile`
-- `kdriveDriveId`, `kdriveSyncTokenFile`
+- `kdriveDriveId`, `kdriveSyncTokenFile`, `kdriveRcloneConfigFile` (fichier d'état rclone partagé hors dépôt : `/var/lib/kdrive-sync/rclone.conf`, remote `[kdrive-native]` généré au runtime), `kdriveStateLockFile` (verrou `/run/kdrive-sync-state.lock` de sa création concurrente)
 - `cockpitNetworkGateway`, `cockpitNetworkDhcpRangeStart`, `cockpitNetworkDhcpRangeEnd` (réseau libvirt `default` `192.168.100.0/24` partagé par Cockpit et les VM)
 - `win11VmName`, `win11RdpHost`, `win11Mac` (VM Windows 11 et éventuelle réservation DHCP dans ce réseau)
 
@@ -209,7 +209,7 @@ Ignoré par Git sauf les gabarits `*.example` (voir `.gitignore`). Règles :
 | --- | --- | --- |
 | `caddy/caddy.env.example` | `caddy/caddy.env` | `INFOMANIAK_API_TOKEN` |
 | `restic/password.example` | `restic/password` | Phrase de passe Restic |
-| `restic/rclone.conf.example` | `restic/rclone.conf` | Remotes `lan-storage` / `kdrive-storage` + alias `lan` / `kdrive` (mots de passe générés par `rclone obscure -`) |
+| `restic/rclone.conf.example` | `restic/rclone.conf` | Remotes LAN : `lan-storage` + alias `lan` (mots de passe générés par `rclone obscure -`) ; `[kdrive-native]` est ajouté au runtime dans le fichier d'état `/var/lib/kdrive-sync/rclone.conf` par les `preStart` depuis `kdrive-sync/token.json` |
 | `kdrive-sync/token.json.example` | `kdrive-sync/token.json` | Jeton OAuth kDrive |
 | `tailscale/tailscale.authkey.example` | `tailscale/tailscale.authkey` | Clé d'auth Tailscale (`tskey-auth-...`) |
 | `telegram/agent.env.example` | `telegram/agent.env` | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USER_ID`, `OPENCODE_API_KEY` |
