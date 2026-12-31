@@ -20,6 +20,11 @@ rec {
 
   kdriveDriveId = "2743823"; # A modifer selon votre compte kDrive
   kdriveSyncTokenFile = "${secretsDir}/kdrive-sync/token.json";
+  # Fichier d'état rclone partagé (kdrive-sync et cible Restic kdrive) :
+  # généré au runtime, hors dépôt, il porte le remote [kdrive-native].
+  kdriveRcloneConfigFile = "/var/lib/kdrive-sync/rclone.conf";
+  # Verrou pour la création concurrente du fichier d'état kDrive.
+  kdriveStateLockFile = "/run/kdrive-sync-state.lock";
 
   # Réseau libvirt « default » (cockpit / VMs) en 192.168.100.0/24.
   cockpitNetworkGateway = "192.168.100.1";

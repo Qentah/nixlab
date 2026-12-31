@@ -5,21 +5,35 @@ let
   appName = "vaultwarden";
   networkTarget = "network-online.target";
   backupLockFile = "/run/${appName}-backups.lock";
+
+  # Fichier d'état partagé avec kdrive-sync (un seul refresh OAuth kDrive).
+  # Créé au runtime par le script partagé (idempotent, verrouillé, atomique) ;
+  # le contenu du jeton n'est jamais interpolé dans le store.
+  kdriveConf = constants.kdriveRcloneConfigFile;
+  ensureState = import ../lib/kdrive-state.nix { inherit pkgs constants; };
+  kdrivePreStart = "${ensureState}";
+
   targets = {
     lan = {
       schedule = "hourly";
       description = "Sauvegarder Vaultwarden vers le LAN";
       pruneOpts = [ "--keep-within 7d" ];
+      repository = "rclone:lan:${appName}";
+      rcloneConfigFile = constants.resticRcloneConfigFile;
     };
     kdrive = {
       schedule = "daily";
       description = "Sauvegarder Vaultwarden vers kDrive";
       pruneOpts = [ "--keep-last 5" ];
+      repository = "rclone:kdrive-native:Backup/lab/${appName}";
+      rcloneConfigFile = kdriveConf;
+      preStart = kdrivePreStart;
     };
   };
   backupName = remote: "${appName}-${remote}";
   unitName = name: "${name}.service";
-  resticService = remote: unitName "restic-backups-${backupName remote}";
+  resticUnit = remote: "restic-backups-${backupName remote}";
+  resticService = remote: unitName (resticUnit remote);
   orchestratorName = remote: "${appName}-backups-${remote}";
   vaultwardenBackupService = "backup-${appName}";
 in
@@ -27,13 +41,11 @@ in
   services.restic.backups = lib.mapAttrs' (
     remote: target:
     lib.nameValuePair (backupName remote) {
-      repository = "rclone:${remote}:${appName}";
-      rcloneConfigFile = constants.resticRcloneConfigFile;
+      inherit (target) repository rcloneConfigFile pruneOpts;
       passwordFile = constants.resticPasswordFile;
       paths = [ constants.vaultwardenBackupDir ];
       initialize = true;
       timerConfig = null;
-      inherit (target) pruneOpts;
     }
   ) targets;
 
@@ -58,6 +70,14 @@ in
         '';
       }
     ) targets
+    # mkBefore : créer le fichier d'état avant le `restic cat config` que le
+    # module NixOS ajoute dans le même preStart.
+    // lib.mapAttrs' (
+      remote: target:
+      lib.nameValuePair (resticUnit remote) {
+        preStart = lib.mkBefore target.preStart;
+      }
+    ) (lib.filterAttrs (_: target: target ? preStart) targets)
     // {
       # Le timer amont réécrirait la copie locale pendant les lectures Restic.
       ${vaultwardenBackupService}.wantedBy = lib.mkForce [ ];
